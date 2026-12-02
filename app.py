@@ -605,7 +605,7 @@ class LifeCheckUI:
         )
         table_card.pack(fill=tk.BOTH, expand=True)
 
-        columns = ("id", "name", "category", "open_date", "period_months", "remaining_days", "status")
+        columns = ("id", "name", "category", "open_date", "period_months", "end_date", "remaining_days", "status")
         self.tree = ttk.Treeview(table_card, columns=columns, show="headings", selectmode="browse")
 
         self.tree.heading("id", text="ID")
@@ -613,23 +613,20 @@ class LifeCheckUI:
         self.tree.heading("category", text="제품 분류")
         self.tree.heading("open_date", text="구매일 / 개봉일")
         self.tree.heading("period_months", text="사용 가능 기간")
+        self.tree.heading("end_date", text="사용 기한")
         self.tree.heading("remaining_days", text="남은 기간")
         self.tree.heading("status", text="상태")
 
-        self.tree.column("id", width=40, anchor="center", stretch=False)
-        self.tree.column("name", width=145, anchor="w")
-        self.tree.column("category", width=90, anchor="center")
-        self.tree.column("open_date", width=105, anchor="center")
-        self.tree.column("period_months", width=90, anchor="center")
-        self.tree.column("remaining_days", width=130, anchor="center")
-        self.tree.column("status", width=70, anchor="center")
+        self.tree.column("id", width=40, minwidth=40, anchor="center", stretch=False)
+        self.tree.column("name", width=125, minwidth=108, anchor="w")
+        self.tree.column("category", width=80, minwidth=74, anchor="center")
+        self.tree.column("open_date", width=105, minwidth=100, anchor="center")
+        self.tree.column("period_months", width=90, minwidth=87, anchor="center")
+        self.tree.column("end_date", width=100, minwidth=94, anchor="center")
+        self.tree.column("remaining_days", width=120, minwidth=112, anchor="center")
+        self.tree.column("status", width=70, minwidth=70, anchor="center")
 
-        # 스크롤바
-        scrollbar = ttk.Scrollbar(table_card, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scrollbar.set)
-
-        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.layout_scrollable_table(self.tree)
 
         # 더블 클릭 시 수정 대화상자 오픈 바인딩
         self.tree.bind("<Double-1>", lambda event: self.open_edit_dialog())
@@ -649,6 +646,19 @@ class LifeCheckUI:
             fg=COLOR_MUTED_GRAY
         )
         tip_lbl.pack(anchor="w", pady=(8, 0))
+
+    @staticmethod
+    def layout_scrollable_table(tree):
+        table_card = tree.master
+        horizontal = ttk.Scrollbar(table_card, orient=tk.HORIZONTAL, command=tree.xview)
+        vertical = ttk.Scrollbar(table_card, orient=tk.VERTICAL, command=tree.yview)
+        tree.configure(xscrollcommand=horizontal.set, yscrollcommand=vertical.set)
+
+        table_card.columnconfigure(0, weight=1)
+        table_card.rowconfigure(0, weight=1)
+        tree.grid(row=0, column=0, sticky="nsew")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        vertical.grid(row=0, column=1, sticky="ns")
 
     def toggle_product_sort(self):
         self.sort_by_remaining = not self.sort_by_remaining
@@ -679,7 +689,7 @@ class LifeCheckUI:
                 "",
                 tk.END,
                 values=(p["id"], p["name"], p["category"], p["open_date"],
-                        f"{p['period_months']}개월", remaining, p["status"]),
+                        f"{p['period_months']}개월", p["end_date"], remaining, p["status"]),
             )
 
         self.lbl_total_count.config(text=f"{len(matches)} / {len(products)}개")
@@ -1002,27 +1012,23 @@ class LifeCheckUI:
         self.status_tree.heading("category", text="제품 분류")
         self.status_tree.heading("open_date", text="개봉일")
         self.status_tree.heading("period_months", text="사용 기간")
-        self.status_tree.heading("end_date", text="사용 종료일")
+        self.status_tree.heading("end_date", text="사용 기한")
         self.status_tree.heading("remaining", text="남은 기간")
         self.status_tree.heading("status", text="상태")
 
-        self.status_tree.column("id", width=50, anchor="center")
-        self.status_tree.column("name", width=180, anchor="w")
-        self.status_tree.column("category", width=100, anchor="center")
-        self.status_tree.column("open_date", width=110, anchor="center")
-        self.status_tree.column("period_months", width=90, anchor="center")
-        self.status_tree.column("end_date", width=110, anchor="center")
-        self.status_tree.column("remaining", width=130, anchor="center")
-        self.status_tree.column("status", width=90, anchor="center")
+        self.status_tree.column("id", width=40, minwidth=40, anchor="center", stretch=False)
+        self.status_tree.column("name", width=145, minwidth=120, anchor="w")
+        self.status_tree.column("category", width=90, minwidth=75, anchor="center")
+        self.status_tree.column("open_date", width=100, minwidth=95, anchor="center")
+        self.status_tree.column("period_months", width=90, minwidth=85, anchor="center")
+        self.status_tree.column("end_date", width=100, minwidth=94, anchor="center")
+        self.status_tree.column("remaining", width=120, minwidth=115, anchor="center")
+        self.status_tree.column("status", width=80, minwidth=70, anchor="center")
 
         self.status_tree.tag_configure("urgent", foreground="#B45309", background="#FFFBEB")
         self.status_tree.tag_configure("expired", foreground="#B91C1C", background="#FEF2F2")
 
-        scrollbar = ttk.Scrollbar(table_card, orient=tk.VERTICAL, command=self.status_tree.yview)
-        self.status_tree.configure(yscrollcommand=scrollbar.set)
-
-        self.status_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.layout_scrollable_table(self.status_tree)
 
         self.lbl_status_tip = tk.Label(
             self.content_frame,
@@ -1218,10 +1224,7 @@ class LifeCheckUI:
             self.history_tree.heading(column, text=heading)
             self.history_tree.column(column, width=135, anchor="w" if column == "name" else "center")
 
-        scrollbar = ttk.Scrollbar(card, orient=tk.VERTICAL, command=self.history_tree.yview)
-        self.history_tree.configure(yscrollcommand=scrollbar.set)
-        self.history_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.layout_scrollable_table(self.history_tree)
 
         for product in completed:
             self.history_tree.insert("", tk.END, iid=str(product["id"]), values=(

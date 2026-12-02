@@ -68,6 +68,50 @@ class IntegratedAppTests(unittest.TestCase):
         self.ui.product_query.set("결과 없음")
         self.assertEqual(self.visible_ids(), [])
 
+    def test_usage_deadline_is_displayed_in_product_views(self):
+        first_row, second_row, *_ = self.ui.tree.get_children()
+        self.assertEqual(self.ui.tree.heading("end_date", "text"), "사용 기한")
+        self.assertEqual(self.ui.tree.set(first_row, "end_date"), data_manager.calculate_end_date(self.today.isoformat(), 1))
+        self.assertEqual(self.ui.tree.set(second_row, "end_date"), "2020-02-01")
+
+        self.ui.switch_view("기간 만료")
+        (expired_row,) = self.ui.status_tree.get_children()
+        self.assertEqual(self.ui.status_tree.heading("end_date", "text"), "사용 기한")
+        self.assertEqual(self.ui.status_tree.set(expired_row, "end_date"), "2020-02-01")
+
+    def test_tables_scroll_in_both_directions_at_minimum_window_size(self):
+        self.root.attributes("-alpha", 0.0)
+        width, height = self.root.minsize()
+        self.root.geometry(f"{width}x{height}")
+        self.root.deiconify()
+
+        tables = (
+            ("전체 제품", "tree"),
+            ("기간 임박", "status_tree"),
+            ("기간 만료", "status_tree"),
+            ("사용 완료 이력", "history_tree"),
+        )
+        for view, table_attribute in tables:
+            with self.subTest(view=view):
+                self.ui.switch_view(view)
+                tree = getattr(self.ui, table_attribute)
+                if view == "사용 완료 이력":
+                    tree.column("name", width=800, minwidth=800)
+                for _ in range(40):
+                    tree.insert("", "end")
+                self.root.update()
+
+                horizontal = tree.master.grid_slaves(row=1, column=0)[0]
+                vertical = tree.master.grid_slaves(row=0, column=1)[0]
+                for scrollbar, position in ((horizontal, tree.xview), (vertical, tree.yview)):
+                    self.assertTrue(scrollbar.winfo_ismapped())
+                    self.assertLess(position()[1], 1.0)
+                    scrollbar.tk.call(scrollbar["command"], "moveto", 1.0)
+                    self.root.update_idletasks()
+                    self.assertGreater(position()[0], 0.0)
+                    self.assertEqual(position()[1], 1.0)
+                    self.assertEqual(scrollbar.get(), position())
+
     def test_completion_and_reregistration_keep_old_data(self):
         row = self.ui.tree.get_children()[1]
         self.ui.tree.selection_set(row)
