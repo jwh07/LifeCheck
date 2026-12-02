@@ -51,9 +51,17 @@ class IntegratedAppTests(unittest.TestCase):
     def test_search_category_status_and_remaining_order(self):
         self.ui.product_query.set("  LOTION ")
         self.ui.category_filter.set("화장품")
-        self.ui.sort_by_remaining.set(True)
         self.ui.load_product_table()
+        self.assertEqual(self.ui.product_sort_button["text"], "등록순")
+        self.assertEqual(self.visible_ids(), [1, 2])
+
+        self.ui.product_sort_button.invoke()
+        self.assertEqual(self.ui.product_sort_button["text"], "남은 기간순")
         self.assertEqual(self.visible_ids(), [2, 1])
+        self.ui.product_sort_button.invoke()
+        self.assertEqual(self.ui.product_sort_button["text"], "등록순")
+        self.assertEqual(self.visible_ids(), [1, 2])
+
         self.ui.product_status_filter.set("기간 만료")
         self.ui.load_product_table()
         self.assertEqual(self.visible_ids(), [2])
@@ -104,6 +112,24 @@ class IntegratedAppTests(unittest.TestCase):
         old_product = product_manager.get_product_by_id(2)
         self.assertEqual(old_product["completed_date"], self.today.isoformat())
         self.assertEqual(product_manager.get_product_by_id(4)["usage_status"], data_manager.IN_USE)
+
+    def test_saved_history_appears_newest_first_and_excludes_active_products(self):
+        products = data_manager.load_products()
+        products[1].update(usage_status=data_manager.COMPLETED, completed_date="2020-02-02")
+        products.append({
+            **products[1], "id": 4, "name": "Older lotion", "completed_date": "2020-01-15",
+        })
+        data_manager.save_products(products)
+
+        self.ui.load_product_table()
+        self.assertEqual(self.visible_ids(), [1, 3])
+        self.info.reset_mock()
+        self.ui.show_startup_alert()
+        self.info.assert_not_called()
+
+        self.ui.switch_view("사용 완료 이력")
+        self.assertEqual(self.ui.history_tree.get_children(), ("2", "4"))
+        self.assertEqual(self.ui.history_tree.set("2", "completed_date"), "2020-02-02")
 
     def test_startup_alert_uses_saved_threshold_and_ignores_search(self):
         data_manager.add_product(

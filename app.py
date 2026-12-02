@@ -588,11 +588,11 @@ class LifeCheckUI:
         self.product_status_filter.current(0)
         self.product_status_filter.pack(side=tk.LEFT, padx=(0, 12))
 
-        self.sort_by_remaining = tk.BooleanVar()
-        ttk.Checkbutton(
-            filters, text="남은 기간순", variable=self.sort_by_remaining,
-            command=self.load_product_table,
-        ).pack(side=tk.LEFT)
+        self.sort_by_remaining = False
+        self.product_sort_button = ttk.Button(
+            filters, text="등록순", width=12, command=self.toggle_product_sort,
+        )
+        self.product_sort_button.pack(side=tk.LEFT)
 
         # 2. 제품 목록 표 (Treeview)
         table_card = tk.Frame(
@@ -650,6 +650,11 @@ class LifeCheckUI:
         )
         tip_lbl.pack(anchor="w", pady=(8, 0))
 
+    def toggle_product_sort(self):
+        self.sort_by_remaining = not self.sort_by_remaining
+        self.product_sort_button.config(text="남은 기간순" if self.sort_by_remaining else "등록순")
+        self.load_product_table()
+
     def load_product_table(self):
         """CSV에서 데이터를 읽어 표와 요약 카드를 새로고침"""
         # 기존 표 내용 비우기
@@ -666,7 +671,7 @@ class LifeCheckUI:
         status = self.product_status_filter.get().replace(" ", "") if self.product_status_filter.current() > 0 else None
         matches = data_manager.search_products(
             products, query=self.product_query.get(), category=category,
-            status=status, sort_by_remaining=self.sort_by_remaining.get(),
+            status=status, sort_by_remaining=self.sort_by_remaining,
         )
         for p in matches:
             remaining = "-" if p['status'] == '계산오류' else self._format_remaining_text(p['remaining_days'])
