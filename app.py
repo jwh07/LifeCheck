@@ -7,11 +7,12 @@ LifeCheck - 생활용품 사용 기간 관리 프로그램 (app.py)
 - 왼쪽 사이드바 (대시보드, 전체 제품, 기간 임박, 기간 만료, 사용 완료 이력, 설정)
 - 메인 화면 상단 헤더 및 요약 카드
 - 기능 1: 생활용품 목록(Treeview) 조회, 신규 등록(Modal), 수정, 삭제(CSV 연동)
-- 기능 2~5: 팀원들이 연계 개발할 수 있도록 화면 기본 구조 완비
+- 사용 기간 계산, 검색 및 맞춤 알림, 사용 완료 이력 및 재등록
 """
 
+import csv
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, simpledialog
 from datetime import date, datetime
 import product_manager
 import data_manager
@@ -250,6 +251,7 @@ class LifeCheckUI:
 
         # 첫 화면(전체 제품) 표시
         self.switch_view("전체 제품")
+        self.root.after_idle(self.show_startup_alert)
 
     def setup_styles(self):
         style = ttk.Style()
@@ -436,8 +438,8 @@ class LifeCheckUI:
             widget.destroy()
 
         if view_name == "전체 제품":
-            self.lbl_view_title.config(text="전체 제품 관리 (기능 1)")
-            self.lbl_view_desc.config(text="등록된 모든 생활용품을 확인하고, 신규 등록·수정·삭제를 관리합니다.")
+            self.lbl_view_title.config(text="전체 제품 관리")
+            self.lbl_view_desc.config(text="사용 중인 생활용품을 조회하고 관리합니다.")
             self.render_products_view()
 
         elif view_name == "대시보드":
@@ -457,9 +459,9 @@ class LifeCheckUI:
             self.render_status_list_view("기간만료")
 
         elif view_name == "사용 완료 이력":
-            self.lbl_view_title.config(text="사용 완료 및 교체 이력 (기능 5 예정)")
+            self.lbl_view_title.config(text="사용 완료 및 교체 이력")
             self.lbl_view_desc.config(text="사용을 마친 제품의 보관 이력을 확인하고, 같은 제품을 간편하게 다시 등록합니다.")
-            self.render_placeholder_view("기능 5: 사용 완료 및 교체 이력 관리", "팀원(원태희)이 사용 완료 처리 및 재등록 기능을 구현할 화면입니다.")
+            self.render_history_view()
 
         elif view_name == "설정":
             self.lbl_view_title.config(text="환경 설정")
@@ -485,11 +487,9 @@ class LifeCheckUI:
         )
         summary_card.pack(side=tk.LEFT)
 
-        products = product_manager.get_all_products()
         tk.Label(summary_card, text="등록된 생활용품", font=("Malgun Gothic", 8), bg=COLOR_BG_WHITE, fg=COLOR_MUTED_GRAY).pack(anchor="w")
         self.lbl_total_count = tk.Label(
             summary_card,
-            text=f"총 {len(products)}개",
             font=("Malgun Gothic", 14, "bold"),
             bg=COLOR_BG_WHITE,
             fg=COLOR_POINT_SKY
@@ -547,6 +547,12 @@ class LifeCheckUI:
         )
         btn_delete.pack(side=tk.LEFT, padx=5)
 
+        tk.Button(
+            btn_box, text="사용 완료", font=("Malgun Gothic", 9),
+            bg=COLOR_BG_WHITE, fg=COLOR_DEEP_NAVY, relief="solid", bd=1,
+            padx=12, pady=6, cursor="hand2", command=self.handle_complete,
+        ).pack(side=tk.LEFT, padx=5)
+
         # 🔄 새로고침 버튼
         btn_refresh = tk.Button(
             btn_box,
@@ -563,6 +569,31 @@ class LifeCheckUI:
         )
         btn_refresh.pack(side=tk.LEFT, padx=5)
 
+        filters = tk.Frame(self.content_frame, bg=COLOR_BG_SUB)
+        filters.pack(fill=tk.X, pady=(0, 12))
+
+        self.product_query = tk.StringVar()
+        ttk.Label(filters, text="제품명").pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Entry(filters, textvariable=self.product_query, width=20).pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(filters, text="분류").pack(side=tk.LEFT, padx=(0, 5))
+        self.category_filter = ttk.Combobox(filters, state="readonly", width=12)
+        self.category_filter.pack(side=tk.LEFT, padx=(0, 12))
+
+        ttk.Label(filters, text="상태").pack(side=tk.LEFT, padx=(0, 5))
+        self.product_status_filter = ttk.Combobox(
+            filters, state="readonly", width=10,
+            values=("전체", "사용 가능", "기간 임박", "기간 만료"),
+        )
+        self.product_status_filter.current(0)
+        self.product_status_filter.pack(side=tk.LEFT, padx=(0, 12))
+
+        self.sort_by_remaining = tk.BooleanVar()
+        ttk.Checkbutton(
+            filters, text="남은 기간순", variable=self.sort_by_remaining,
+            command=self.load_product_table,
+        ).pack(side=tk.LEFT)
+
         # 2. 제품 목록 표 (Treeview)
         table_card = tk.Frame(
             self.content_frame,
@@ -574,7 +605,7 @@ class LifeCheckUI:
         )
         table_card.pack(fill=tk.BOTH, expand=True)
 
-        columns = ("id", "name", "category", "open_date", "period_months")
+        columns = ("id", "name", "category", "open_date", "period_months", "remaining_days", "status")
         self.tree = ttk.Treeview(table_card, columns=columns, show="headings", selectmode="browse")
 
         self.tree.heading("id", text="ID")
@@ -582,12 +613,16 @@ class LifeCheckUI:
         self.tree.heading("category", text="제품 분류")
         self.tree.heading("open_date", text="구매일 / 개봉일")
         self.tree.heading("period_months", text="사용 가능 기간")
+        self.tree.heading("remaining_days", text="남은 기간")
+        self.tree.heading("status", text="상태")
 
-        self.tree.column("id", width=60, anchor="center")
-        self.tree.column("name", width=260, anchor="w")
-        self.tree.column("category", width=140, anchor="center")
-        self.tree.column("open_date", width=160, anchor="center")
-        self.tree.column("period_months", width=140, anchor="center")
+        self.tree.column("id", width=40, anchor="center", stretch=False)
+        self.tree.column("name", width=145, anchor="w")
+        self.tree.column("category", width=90, anchor="center")
+        self.tree.column("open_date", width=105, anchor="center")
+        self.tree.column("period_months", width=90, anchor="center")
+        self.tree.column("remaining_days", width=130, anchor="center")
+        self.tree.column("status", width=70, anchor="center")
 
         # 스크롤바
         scrollbar = ttk.Scrollbar(table_card, orient=tk.VERTICAL, command=self.tree.yview)
@@ -601,6 +636,9 @@ class LifeCheckUI:
 
         # 데이터 로드
         self.load_product_table()
+        self.product_query.trace_add("write", lambda *_: self.load_product_table())
+        self.category_filter.bind("<<ComboboxSelected>>", lambda _: self.load_product_table())
+        self.product_status_filter.bind("<<ComboboxSelected>>", lambda _: self.load_product_table())
 
         # 하단 팁 라벨
         tip_lbl = tk.Label(
@@ -618,32 +656,45 @@ class LifeCheckUI:
         for item in self.tree.get_children():
             self.tree.delete(item)
 
-        products = product_manager.get_all_products()
-        for p in products:
-            period_text = f"{p['period_months']}개월"
+        products = data_manager.get_products_with_status()
+        category = self.category_filter.get() if self.category_filter.current() > 0 else None
+        categories = sorted({p['category'] for p in products if p['category']})
+        self.category_filter.configure(values=["전체", *categories])
+        if category not in categories:
+            category = None
+        self.category_filter.current(0 if category is None else categories.index(category) + 1)
+        status = self.product_status_filter.get().replace(" ", "") if self.product_status_filter.current() > 0 else None
+        matches = data_manager.search_products(
+            products, query=self.product_query.get(), category=category,
+            status=status, sort_by_remaining=self.sort_by_remaining.get(),
+        )
+        for p in matches:
+            remaining = "-" if p['status'] == '계산오류' else self._format_remaining_text(p['remaining_days'])
             self.tree.insert(
                 "",
                 tk.END,
-                values=(p["id"], p["name"], p["category"], p["open_date"], period_text)
+                values=(p["id"], p["name"], p["category"], p["open_date"],
+                        f"{p['period_months']}개월", remaining, p["status"]),
             )
 
-        if hasattr(self, "lbl_total_count"):
-            self.lbl_total_count.config(text=f"총 {len(products)}개")
+        self.lbl_total_count.config(text=f"{len(matches)} / {len(products)}개")
 
-    def open_add_dialog(self):
+    def open_add_dialog(self, initial_data=None):
         """제품 신규 등록 팝업창 열기"""
-        dialog = ProductDialog(self.root, title="새 생활용품 등록")
+        dialog = ProductDialog(self.root, title="새 생활용품 등록", initial_data=initial_data)
         self.root.wait_window(dialog)
 
         if dialog.result:
-            new_p = product_manager.add_product(
-                name=dialog.result["name"],
-                category=dialog.result["category"],
-                open_date=dialog.result["open_date"],
-                period_months=dialog.result["period_months"]
-            )
+            try:
+                new_p = product_manager.add_product(**dialog.result)
+            except (OSError, csv.Error, ValueError) as exc:
+                messagebox.showerror("등록 실패", str(exc), parent=self.root)
+                return
             messagebox.showinfo("등록 완료", f"'{new_p['name']}' 제품이 성공적으로 등록되었습니다.")
-            self.load_product_table()
+            if self.current_menu == "전체 제품":
+                self.load_product_table()
+            else:
+                self.switch_view("전체 제품")
 
     def open_edit_dialog(self):
         """선택된 제품 수정 팝업창 열기"""
@@ -701,6 +752,52 @@ class LifeCheckUI:
             self.load_product_table()
         else:
             messagebox.showerror("삭제 실패", "제품 삭제 중 오류가 발생했습니다.")
+
+    def handle_complete(self):
+        selected = self.tree.selection()
+        if not selected:
+            messagebox.showwarning("선택 오류", "사용 완료 처리할 제품을 선택해 주세요.", parent=self.root)
+            return
+
+        product_id, name, *_ = self.tree.item(selected[0], "values")
+        completed_date = simpledialog.askstring(
+            "사용 완료", f"'{name}' 제품의 사용 완료일을 입력해 주세요. (YYYY-MM-DD)",
+            initialvalue=date.today().isoformat(), parent=self.root,
+        )
+        if completed_date is None:
+            return
+
+        try:
+            completed = data_manager.complete_product(int(product_id), completed_date)
+        except (OSError, csv.Error, ValueError) as exc:
+            messagebox.showerror("사용 완료 처리 실패", str(exc), parent=self.root)
+            return
+
+        self.load_product_table()
+        if completed:
+            messagebox.showinfo("사용 완료", "사용 완료 이력에 보관했습니다.", parent=self.root)
+        else:
+            messagebox.showwarning("처리 실패", "제품이 없거나 이미 사용 완료 처리되었습니다.", parent=self.root)
+
+    def show_startup_alert(self):
+        alert_days = data_manager.load_config()["alert_days"]
+        products = data_manager.get_products_with_status(alert_days=alert_days)
+        alerts = data_manager.search_products(
+            [p for p in products if p["status"] in ("기간임박", "기간만료")],
+            sort_by_remaining=True,
+        )
+        if not alerts:
+            return
+
+        expired = sum(p["status"] == "기간만료" for p in alerts)
+        lines = [f"임박 기준 {alert_days}일 · 기간 임박 {len(alerts) - expired}개 · 기간 만료 {expired}개", ""]
+        for product in alerts[:10]:
+            remaining = self._format_remaining_text(product["remaining_days"])
+            lines.append(f"• {product['name']} ({remaining})")
+        if len(alerts) > 10:
+            lines.append(f"외 {len(alerts) - 10}개")
+        messagebox.showinfo("교체 시기 안내", "\n".join(lines), parent=self.root)
+
 
     # ================= 2. 대시보드 화면 =================
 
@@ -1078,7 +1175,9 @@ class LifeCheckUI:
         """선택된 임박 기준일을 config.json에 저장"""
         selected_days = self.alert_days_var.get()
         try:
-            data_manager.save_config({"alert_days": selected_days})
+            config = data_manager.load_config()
+            config["alert_days"] = selected_days
+            data_manager.save_config(config)
         except (ValueError, OSError) as e:
             messagebox.showerror("저장 오류", f"설정을 저장하는 중 오류가 발생했습니다.\n{e}")
             return
@@ -1086,59 +1185,56 @@ class LifeCheckUI:
         self.lbl_current_alert.config(text=f"📌 현재 저장된 임박 기준일: {selected_days}일 이내 (config.json)")
         messagebox.showinfo("설정 저장 완료", f"기간 임박 기준일이 {selected_days}일로 저장되었습니다.\n대시보드와 기간 임박 탭에 즉시 반영됩니다.")
 
-    # ================= 5. 플레이스홀더 화면 =================
+    # ================= 5. 사용 완료 이력 =================
 
-    def render_placeholder_view(self, feature_title, description):
-        """팀원들이 구현할 기능 2~5의 기본 UI 구조 및 연계 안내 프레임"""
+    def render_history_view(self):
+        completed = data_manager.get_completed_products()
+        toolbar = tk.Frame(self.content_frame, bg=COLOR_BG_SUB)
+        toolbar.pack(fill=tk.X, pady=(0, 12))
+        tk.Label(
+            toolbar, text=f"사용 완료 {len(completed)}개", bg=COLOR_BG_SUB, fg=COLOR_DEEP_NAVY,
+            font=("Malgun Gothic", 10, "bold"),
+        ).pack(side=tk.LEFT)
+        tk.Button(
+            toolbar, text="같은 제품 다시 등록", font=("Malgun Gothic", 10, "bold"),
+            bg=COLOR_POINT_SKY, fg=COLOR_BG_WHITE, relief="flat", padx=14, pady=6,
+            cursor="hand2", command=self.register_again,
+        ).pack(side=tk.RIGHT)
+
         card = tk.Frame(
-            self.content_frame,
-            bg=COLOR_BG_WHITE,
-            padx=35,
-            pady=40,
-            highlightthickness=1,
-            highlightbackground=COLOR_BORDER
+            self.content_frame, bg=COLOR_BG_WHITE, padx=10, pady=10,
+            highlightthickness=1, highlightbackground=COLOR_BORDER,
         )
         card.pack(fill=tk.BOTH, expand=True)
+        columns = ("name", "category", "open_date", "period_months", "completed_date")
+        self.history_tree = ttk.Treeview(card, columns=columns, show="headings", selectmode="browse")
+        headings = ("제품명", "제품 분류", "구매일 / 개봉일", "사용 가능 기간", "사용 완료일")
+        for column, heading in zip(columns, headings):
+            self.history_tree.heading(column, text=heading)
+            self.history_tree.column(column, width=135, anchor="w" if column == "name" else "center")
 
-        icon_label = tk.Label(card, text="🛠️", font=("Segoe UI Emoji", 32), bg=COLOR_BG_WHITE)
-        icon_label.pack(pady=(10, 10))
+        scrollbar = ttk.Scrollbar(card, orient=tk.VERTICAL, command=self.history_tree.yview)
+        self.history_tree.configure(yscrollcommand=scrollbar.set)
+        self.history_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
-        tk.Label(
-            card,
-            text=feature_title,
-            font=("Malgun Gothic", 13, "bold"),
-            bg=COLOR_BG_WHITE,
-            fg=COLOR_DEEP_NAVY
-        ).pack(pady=(0, 8))
+        for product in completed:
+            self.history_tree.insert("", tk.END, iid=str(product["id"]), values=(
+                product["name"], product["category"], product["open_date"],
+                f"{product['period_months']}개월", product["completed_date"],
+            ))
 
-        tk.Label(
-            card,
-            text=description,
-            font=("Malgun Gothic", 9),
-            bg=COLOR_BG_WHITE,
-            fg=COLOR_MUTED_GRAY,
-            justify="center"
-        ).pack(pady=(0, 20))
+    def register_again(self):
+        selected = self.history_tree.selection()
+        if not selected:
+            messagebox.showwarning("선택 오류", "다시 등록할 제품을 이력에서 선택해 주세요.", parent=self.root)
+            return
+        product = product_manager.get_product_by_id(int(selected[0]))
+        if product is None or product["usage_status"] != data_manager.COMPLETED:
+            self.switch_view("사용 완료 이력")
+            return
+        self.open_add_dialog(initial_data={**product, "open_date": ""})
 
-        info_box = tk.Frame(card, bg=COLOR_LIGHT_SKY, padx=20, pady=15)
-        info_box.pack(fill=tk.X, padx=50)
-
-        tk.Label(
-            info_box,
-            text="📌 팀원 연계 개발 안내",
-            font=("Malgun Gothic", 9, "bold"),
-            bg=COLOR_LIGHT_SKY,
-            fg=COLOR_POINT_SKY
-        ).pack(anchor="w", pady=(0, 4))
-
-        tk.Label(
-            info_box,
-            text="• 이 화면은 기본 레이아웃이 준비되어 있어, 담당 팀원이 해당 기능의 표나 설정 위젯을\n  손쉽게 추가하여 결합할 수 있도록 모듈화되어 있습니다.",
-            font=("Malgun Gothic", 8),
-            bg=COLOR_LIGHT_SKY,
-            fg=COLOR_DEEP_NAVY,
-            justify="left"
-        ).pack(anchor="w")
 
 
 def main():

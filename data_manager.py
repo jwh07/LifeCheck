@@ -9,14 +9,17 @@ import json
 import calendar
 from datetime import datetime, date
 from typing import List, Dict, Any, Optional
+from storage import _atomic_write
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 PRODUCTS_FILE = os.path.join(DATA_DIR, "products.csv")
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
 
-FIELDNAMES = ["id", "name", "category", "open_date", "period_months"]
+FIELDNAMES = ["id", "name", "category", "open_date", "period_months", "usage_status", "completed_date"]
 DEFAULT_ALERT_DAYS = 30
+IN_USE = "사용중"
+COMPLETED = "사용완료"
 
 
 def validate_date(date_str: str, allow_empty: bool = False) -> bool:
@@ -75,6 +78,8 @@ def load_products(filepath: str = PRODUCTS_FILE) -> List[Dict[str, Any]]:
                     'category': str(row.get('category', '')).strip(),
                     'open_date': str(row.get('open_date', '')).strip(),
                     'period_months': int(str(row['period_months']).strip()),
+                    'usage_status': row.get('usage_status') or IN_USE,
+                    'completed_date': row.get('completed_date') or '',
                 }
                 products.append(product)
             except (ValueError, KeyError, TypeError):
@@ -84,11 +89,7 @@ def load_products(filepath: str = PRODUCTS_FILE) -> List[Dict[str, Any]]:
 
 def save_products(products: List[Dict[str, Any]], filepath: str = PRODUCTS_FILE) -> None:
     """제품 목록을 data/products.csv 파일에 저장합니다."""
-    parent_dir = os.path.dirname(os.path.abspath(filepath))
-    if parent_dir and not os.path.exists(parent_dir):
-        os.makedirs(parent_dir, exist_ok=True)
-
-    with open(filepath, mode="w", encoding="utf-8-sig", newline="") as f:
+    def write_csv(f):
         writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
         writer.writeheader()
         for prod in products:
@@ -98,8 +99,12 @@ def save_products(products: List[Dict[str, Any]], filepath: str = PRODUCTS_FILE)
                 'category': prod.get('category', ''),
                 'open_date': prod.get('open_date', ''),
                 'period_months': prod.get('period_months', ''),
+                'usage_status': prod.get('usage_status', IN_USE),
+                'completed_date': prod.get('completed_date', ''),
             }
             writer.writerow(row)
+
+    _atomic_write(os.path.abspath(filepath), write_csv, "utf-8-sig")
 
 
 def add_product(
@@ -128,6 +133,8 @@ def add_product(
         'category': category.strip(),
         'open_date': open_date.strip(),
         'period_months': valid_period,
+        'usage_status': IN_USE,
+        'completed_date': '',
     }
 
     products.append(new_product)
@@ -153,6 +160,8 @@ def update_product(
         raise ValueError(f"ID가 {product_id}인 제품을 찾을 수 없습니다.")
 
     target = products[target_idx]
+    if target['usage_status'] == COMPLETED:
+        raise ValueError("사용 완료 이력은 수정할 수 없습니다.")
 
     if 'name' in kwargs:
         if not kwargs['name'] or not kwargs['name'].strip():
@@ -178,13 +187,35 @@ def delete_product(product_id: int, filepath: str = PRODUCTS_FILE) -> bool:
     """지정한 ID의 제품을 삭제하고 data/products.csv에 반영합니다."""
     products = load_products(filepath)
     original_len = len(products)
-    products = [p for p in products if str(p['id']) != str(product_id)]
+    products = [p for p in products if str(p['id']) != str(product_id) or p['usage_status'] == COMPLETED]
 
     if len(products) == original_len:
         return False
 
     save_products(products, filepath)
     return True
+
+
+def complete_product(product_id: int, completed_date: str, filepath: str = PRODUCTS_FILE) -> bool:
+    """사용 완료일을 확인하고 선택한 제품을 이력에 보관합니다."""
+    completed_date = completed_date.strip()
+    validate_date(completed_date)
+    completed = datetime.strptime(completed_date, "%Y-%m-%d").date()
+    if completed.isoformat() != completed_date:
+        raise ValueError("사용 완료일은 YYYY-MM-DD 형식으로 입력해 주세요.")
+    if completed > date.today():
+        raise ValueError("사용 완료일은 오늘 이후로 지정할 수 없습니다.")
+
+    products = load_products(filepath)
+    for product in products:
+        if product['id'] == product_id and product['usage_status'] != COMPLETED:
+            opened = datetime.strptime(product['open_date'], "%Y-%m-%d").date()
+            if completed < opened:
+                raise ValueError("사용 완료일은 개봉일보다 빠를 수 없습니다.")
+            product.update(usage_status=COMPLETED, completed_date=completed_date)
+            save_products(products, filepath)
+            return True
+    return False
 
 
 def load_config(filepath: str = CONFIG_FILE) -> Dict[str, Any]:
@@ -229,8 +260,7 @@ def save_config(config: Dict[str, Any], filepath: str = CONFIG_FILE) -> None:
         except (ValueError, TypeError):
             raise ValueError(f"alert_days는 1 이상의 양의 정수여야 합니다: {to_save['alert_days']}")
 
-    with open(filepath, mode="w", encoding="utf-8") as f:
-        json.dump(to_save, f, indent=4, ensure_ascii=False)
+    _atomic_write(os.path.abspath(filepath), lambda f: json.dump(to_save, f, indent=4, ensure_ascii=False), "utf-8")
 
 
 def calculate_end_date(open_date_str: str, period_months: int) -> str:
@@ -321,7 +351,30 @@ def get_products_with_status(
         alert_days = load_config().get("alert_days", DEFAULT_ALERT_DAYS)
 
     products = load_products(filepath)
-    return [enrich_product(p, alert_days=alert_days, base_date=base_date) for p in products]
+    return [
+        enrich_product(p, alert_days=alert_days, base_date=base_date)
+        for p in products if p['usage_status'] != COMPLETED
+    ]
+
+
+def search_products(products, query="", category=None, status=None, sort_by_remaining=False):
+    """활성 제품에 제품명·분류·상태 조건을 함께 적용합니다."""
+    query = query.strip().casefold()
+    matches = [
+        p for p in products
+        if query in p['name'].casefold()
+        and (category is None or p['category'] == category)
+        and (status is None or p['status'] == status)
+    ]
+    if sort_by_remaining:
+        matches.sort(key=lambda p: (p['status'] == '계산오류', p['remaining_days'], p['id']))
+    return matches
+
+
+def get_completed_products(filepath: str = PRODUCTS_FILE) -> List[Dict[str, Any]]:
+    """최근 완료일 순서로 사용 완료 이력을 반환합니다."""
+    completed = [p for p in load_products(filepath) if p['usage_status'] == COMPLETED]
+    return sorted(completed, key=lambda p: (p['completed_date'], p['id']), reverse=True)
 
 
 def filter_products_by_status(

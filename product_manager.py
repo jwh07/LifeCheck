@@ -8,8 +8,9 @@ LifeCheck - 생활용품 데이터 관리 모듈 (product_manager.py)
 """
 
 import os
-import csv
 from typing import List, Dict, Optional
+
+import data_manager
 
 # 데이터 디렉토리 및 CSV 파일 경로
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -22,41 +23,17 @@ CSV_PATH = os.path.join(DATA_DIR, "products.csv")
 # category: 제품 분류 (화장품, 세정용품, 위생용품 등)
 # open_date: 구매일 또는 개봉일 (YYYY-MM-DD)
 # period_months: 사용 가능 기간 (개월 단위)
-CSV_HEADERS = ["id", "name", "category", "open_date", "period_months"]
+CSV_HEADERS = data_manager.FIELDNAMES
 
 
 def init_storage() -> None:
     """데이터 저장 디렉토리 및 CSV 파일이 없으면 자동 생성합니다."""
-    if not os.path.exists(DATA_DIR):
-        os.makedirs(DATA_DIR, exist_ok=True)
-
-    if not os.path.exists(CSV_PATH):
-        with open(CSV_PATH, mode="w", newline="", encoding="utf-8-sig") as f:
-            writer = csv.writer(f)
-            writer.writerow(CSV_HEADERS)
+    data_manager.init_storage(CSV_PATH)
 
 
 def get_all_products() -> List[Dict]:
     """CSV 파일에서 모든 제품 목록을 읽어 반환합니다."""
-    init_storage()
-    products = []
-
-    with open(CSV_PATH, mode="r", newline="", encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            try:
-                item = {
-                    "id": int(row["id"]),
-                    "name": row["name"],
-                    "category": row["category"],
-                    "open_date": row["open_date"],
-                    "period_months": int(row["period_months"])
-                }
-                products.append(item)
-            except (ValueError, KeyError):
-                # 데이터 형식이 잘못되었거나 누락된 행은 건너뜁니다.
-                continue
-    return products
+    return data_manager.load_products(CSV_PATH)
 
 
 def get_product_by_id(product_id: int) -> Optional[Dict]:
@@ -101,6 +78,8 @@ def update_product(product_id: int, name: str, category: str, open_date: str, pe
 
     for product in products:
         if product["id"] == product_id:
+            if product["usage_status"] == data_manager.COMPLETED:
+                return False
             product["name"] = name.strip()
             product["category"] = category.strip()
             product["open_date"] = open_date.strip()
@@ -117,7 +96,7 @@ def delete_product(product_id: int) -> bool:
     """특정 ID의 제품을 삭제하고 CSV 파일에 반영합니다."""
     products = get_all_products()
     initial_len = len(products)
-    products = [p for p in products if p["id"] != product_id]
+    products = [p for p in products if p["id"] != product_id or p["usage_status"] == data_manager.COMPLETED]
 
     if len(products) < initial_len:
         _save_all(products)
@@ -127,9 +106,4 @@ def delete_product(product_id: int) -> bool:
 
 def _save_all(products: List[Dict]) -> None:
     """제품 목록 전체를 CSV 파일에 덮어씁니다."""
-    init_storage()
-    with open(CSV_PATH, mode="w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_HEADERS)
-        writer.writeheader()
-        for p in products:
-            writer.writerow(p)
+    data_manager.save_products(products, CSV_PATH)
