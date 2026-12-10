@@ -105,7 +105,7 @@ def update_product(
 
     for product in products:
         if product["id"] == product_id:
-            if product["usage_status"] == data_manager.COMPLETED:
+            if product["usage_status"] in (data_manager.COMPLETED, data_manager.TRASHED):
                 return False
             product["name"] = name.strip()
             product["category"] = category.strip()

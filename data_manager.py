@@ -26,10 +26,12 @@ FIELDNAMES = [
     "completed_date",
     "end_date",
     "period_display",
+    "deleted_date",
 ]
 DEFAULT_ALERT_DAYS = 30
 IN_USE = "사용중"
 COMPLETED = "사용완료"
+TRASHED = "휴지통"
 
 
 def validate_date(date_str: str, allow_empty: bool = False) -> bool:
@@ -102,6 +104,7 @@ def load_products(filepath: str = PRODUCTS_FILE) -> List[Dict[str, Any]]:
                     'completed_date': row.get('completed_date') or '',
                     'end_date': end_date,
                     'period_display': period_display,
+                    'deleted_date': str(row.get('deleted_date') or '').strip(),
                 }
                 products.append(product)
             except (ValueError, KeyError, TypeError):
@@ -125,6 +128,7 @@ def save_products(products: List[Dict[str, Any]], filepath: str = PRODUCTS_FILE)
                 'completed_date': prod.get('completed_date', ''),
                 'end_date': prod.get('end_date', ''),
                 'period_display': prod.get('period_display', ''),
+                'deleted_date': prod.get('deleted_date', ''),
             }
             writer.writerow(row)
 
@@ -184,8 +188,8 @@ def update_product(
         raise ValueError(f"ID가 {product_id}인 제품을 찾을 수 없습니다.")
 
     target = products[target_idx]
-    if target['usage_status'] == COMPLETED:
-        raise ValueError("사용 완료 이력은 수정할 수 없습니다.")
+    if target['usage_status'] in (COMPLETED, TRASHED):
+        raise ValueError("사용 완료 또는 휴지통 항목은 수정할 수 없습니다.")
 
     if 'name' in kwargs:
         if not kwargs['name'] or not kwargs['name'].strip():
@@ -232,7 +236,7 @@ def complete_product(product_id: int, completed_date: str, filepath: str = PRODU
 
     products = load_products(filepath)
     for product in products:
-        if product['id'] == product_id and product['usage_status'] != COMPLETED:
+        if product['id'] == product_id and product['usage_status'] not in (COMPLETED, TRASHED):
             opened = datetime.strptime(product['open_date'], "%Y-%m-%d").date()
             if completed < opened:
                 raise ValueError("사용 완료일은 개봉일보다 빠를 수 없습니다.")
@@ -240,6 +244,47 @@ def complete_product(product_id: int, completed_date: str, filepath: str = PRODU
             save_products(products, filepath)
             return True
     return False
+
+
+def trash_product(product_id: int, deleted_date: Optional[str] = None, filepath: str = PRODUCTS_FILE) -> bool:
+    """제품을 영구 삭제하지 않고 휴지통으로 이동합니다."""
+    clean_date = (deleted_date or date.today().isoformat()).strip()
+    products = load_products(filepath)
+    for product in products:
+        if str(product['id']) == str(product_id) and product['usage_status'] not in (COMPLETED, TRASHED):
+            product['usage_status'] = TRASHED
+            product['deleted_date'] = clean_date
+            save_products(products, filepath)
+            return True
+    return False
+
+
+def restore_product(product_id: int, filepath: str = PRODUCTS_FILE) -> bool:
+    """휴지통에 있는 제품을 다시 사용중(전체 제품)으로 복원합니다."""
+    products = load_products(filepath)
+    for product in products:
+        if str(product['id']) == str(product_id) and product['usage_status'] == TRASHED:
+            product['usage_status'] = IN_USE
+            product['deleted_date'] = ''
+            save_products(products, filepath)
+            return True
+    return False
+
+
+def empty_trash(filepath: str = PRODUCTS_FILE) -> int:
+    """휴지통의 모든 제품을 영구 삭제하고 삭제된 개수를 반환합니다."""
+    products = load_products(filepath)
+    kept = [p for p in products if p['usage_status'] != TRASHED]
+    removed = len(products) - len(kept)
+    if removed > 0:
+        save_products(kept, filepath)
+    return removed
+
+
+def get_trashed_products(filepath: str = PRODUCTS_FILE) -> List[Dict[str, Any]]:
+    """휴지통에 보관된 제품 목록을 최근 삭제순으로 반환합니다."""
+    trashed = [p for p in load_products(filepath) if p['usage_status'] == TRASHED]
+    return sorted(trashed, key=lambda p: (p.get('deleted_date', ''), p['id']), reverse=True)
 
 
 def load_config(filepath: str = CONFIG_FILE) -> Dict[str, Any]:
@@ -387,7 +432,7 @@ def get_products_with_status(
     products = load_products(filepath)
     return [
         enrich_product(p, alert_days=alert_days, base_date=base_date)
-        for p in products if p['usage_status'] != COMPLETED
+        for p in products if p['usage_status'] not in (COMPLETED, TRASHED)
     ]
 
 

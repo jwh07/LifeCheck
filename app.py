@@ -820,6 +820,7 @@ class LifeCheckUI:
             ("⚠️ 기간 임박", "기간 임박"),
             ("🚨 기간 만료", "기간 만료"),
             ("📋 사용 완료 이력", "사용 완료 이력"),
+            ("🗑️ 휴지통", "휴지통"),
             ("⚙️ 설정", "설정")
         ]
 
@@ -845,24 +846,24 @@ class LifeCheckUI:
             btn.pack(fill=tk.X, pady=self.s(2))
             self.menu_buttons[key] = btn
 
-        # 사이드바 하단 정보 카드
-        bottom_card = tk.Frame(self.sidebar, bg=COLOR_LIGHT_SKY, padx=self.s(12), pady=self.s(12))
+        # 사이드바 하단 정보 영역 (은은한 회색 톤)
+        bottom_card = tk.Frame(
+            self.sidebar,
+            bg=COLOR_BG_SUB,
+            padx=self.s(12),
+            pady=self.s(10),
+            highlightthickness=1,
+            highlightbackground=COLOR_BORDER,
+        )
         bottom_card.pack(side=tk.BOTTOM, fill=tk.X, padx=self.s(10), pady=self.s(15))
         tk.Label(
             bottom_card,
-            text="심화프로그래밍 팀플",
-            font=("Malgun Gothic", 8, "bold"),
-            bg=COLOR_LIGHT_SKY,
-            fg=COLOR_POINT_SKY
-        ).pack(anchor="w")
-        tk.Label(
-            bottom_card,
-            text="LifeCheck 생활용품 관리\n등록 · 분류 · 기간 추적",
+            text="LifeCheck 생활용품 관리",
             font=("Malgun Gothic", 8),
-            bg=COLOR_LIGHT_SKY,
-            fg=COLOR_DEEP_NAVY,
-            justify="left"
-        ).pack(anchor="w", pady=(self.s(3), 0))
+            bg=COLOR_BG_SUB,
+            fg=COLOR_MUTED_GRAY,
+            justify="left",
+        ).pack(anchor="w")
 
         # 2. 오른쪽 메인 콘텐츠 영역
         self.main_container = tk.Frame(self.root, bg=COLOR_BG_SUB)
@@ -963,6 +964,11 @@ class LifeCheckUI:
             self.lbl_view_title.config(text="사용 완료 및 교체 이력")
             self.lbl_view_desc.config(text="사용을 마친 제품의 보관 이력을 확인하고, 같은 제품을 간편하게 다시 등록합니다.")
             self.render_history_view()
+
+        elif view_name == "휴지통":
+            self.lbl_view_title.config(text="휴지통")
+            self.lbl_view_desc.config(text="삭제한 제품을 임시 보관합니다. 여기서 복원하거나 영구 삭제할 수 있습니다.")
+            self.render_trash_view()
 
         elif view_name == "설정":
             self.lbl_view_title.config(text="환경 설정")
@@ -1374,7 +1380,7 @@ class LifeCheckUI:
                 messagebox.showerror("수정 실패", "제품 수정 중 오류가 발생했습니다.")
 
     def handle_delete(self):
-        """선택된 제품 삭제 처리"""
+        """선택된 제품을 휴지통으로 이동 처리"""
         selected = self.tree.selection()
         if not selected:
             messagebox.showwarning("선택 오류", "삭제할 제품을 목록에서 먼저 클릭하여 선택해 주세요.")
@@ -1385,18 +1391,18 @@ class LifeCheckUI:
         product_name = values[1]
 
         confirm = messagebox.askyesno(
-            "삭제 확인",
-            f"정말로 '{product_name}' 제품을 삭제하시겠습니까?\n\n삭제된 정보는 CSV 파일에서도 영구적으로 제거됩니다."
+            "휴지통 이동 확인",
+            f"'{product_name}' 제품을 휴지통으로 보내시겠습니까?\n\n[휴지통] 메뉴에서 다시 복원하거나 영구 삭제할 수 있습니다."
         )
         if not confirm:
             return
 
-        success = product_manager.delete_product(product_id)
+        success = data_manager.trash_product(product_id)
         if success:
-            messagebox.showinfo("삭제 완료", f"'{product_name}' 제품이 삭제되었습니다.")
+            messagebox.showinfo("휴지통 이동 완료", f"'{product_name}' 제품이 휴지통으로 이동되었습니다.")
             self.load_product_table()
         else:
-            messagebox.showerror("삭제 실패", "제품 삭제 중 오류가 발생했습니다.")
+            messagebox.showerror("삭제 실패", "제품을 휴지통으로 이동하는 중 오류가 발생했습니다.")
 
     def handle_complete(self):
         selected = self.tree.selection()
@@ -1872,6 +1878,165 @@ class LifeCheckUI:
             self.switch_view("사용 완료 이력")
             return
         self.open_add_dialog(initial_data={**product, "open_date": ""})
+
+    # ================= 6. 휴지통 =================
+
+    def render_trash_view(self):
+        """삭제된 제품을 임시 보관하고 복원·영구 삭제하는 휴지통 화면"""
+        trashed = data_manager.get_trashed_products()
+
+        toolbar = tk.Frame(self.content_frame, bg=COLOR_BG_SUB)
+        toolbar.pack(fill=tk.X, pady=(0, self.s(12)))
+
+        self.lbl_trash_count = tk.Label(
+            toolbar,
+            text=f"휴지통 {len(trashed)}개",
+            bg=COLOR_BG_SUB,
+            fg=COLOR_DEEP_NAVY,
+            font=("Malgun Gothic", 10, "bold"),
+        )
+        self.lbl_trash_count.pack(side=tk.LEFT)
+
+        btn_box = tk.Frame(toolbar, bg=COLOR_BG_SUB)
+        btn_box.pack(side=tk.RIGHT)
+
+        tk.Button(
+            btn_box,
+            text="♻️ 선택 복원",
+            font=("Malgun Gothic", 9, "bold"),
+            bg=COLOR_POINT_SKY,
+            fg="#FFFFFF",
+            relief="flat",
+            padx=self.s(14),
+            pady=self.s(6),
+            cursor="hand2",
+            command=self.handle_restore_from_trash,
+        ).pack(side=tk.LEFT, padx=(0, self.s(6)))
+
+        tk.Button(
+            btn_box,
+            text="❌ 영구 삭제",
+            font=("Malgun Gothic", 9),
+            bg=COLOR_BG_WHITE,
+            fg=COLOR_DANGER_RED,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=COLOR_BORDER,
+            padx=self.s(12),
+            pady=self.s(5),
+            cursor="hand2",
+            command=self.handle_permanent_delete,
+        ).pack(side=tk.LEFT, padx=(0, self.s(6)))
+
+        tk.Button(
+            btn_box,
+            text="🧹 휴지통 비우기",
+            font=("Malgun Gothic", 9),
+            bg=COLOR_BG_WHITE,
+            fg=COLOR_MUTED_GRAY,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=COLOR_BORDER,
+            padx=self.s(12),
+            pady=self.s(5),
+            cursor="hand2",
+            command=self.handle_empty_trash,
+        ).pack(side=tk.LEFT)
+
+        card = tk.Frame(
+            self.content_frame,
+            bg=COLOR_BG_WHITE,
+            padx=self.s(10),
+            pady=self.s(10),
+            highlightthickness=1,
+            highlightbackground=COLOR_BORDER,
+        )
+        card.pack(fill=tk.BOTH, expand=True)
+
+        columns = ("name", "category", "open_date", "period_display", "deleted_date")
+        self.trash_tree = ttk.Treeview(card, columns=columns, show="headings", selectmode="browse")
+        headings = ("제품명", "제품 분류", "구매일 / 개봉일", "사용 가능 기간", "삭제일")
+        for column, heading in zip(columns, headings):
+            self.trash_tree.heading(column, text=heading)
+            self.trash_tree.column(column, width=self.s(135), anchor="w" if column == "name" else "center")
+
+        self.layout_scrollable_table(self.trash_tree)
+
+        for product in trashed:
+            self.trash_tree.insert(
+                "",
+                tk.END,
+                iid=str(product["id"]),
+                values=(
+                    product["name"],
+                    product["category"],
+                    product["open_date"],
+                    product.get("period_display") or f"{product['period_months']}개월",
+                    product.get("deleted_date") or "-",
+                ),
+            )
+
+        tk.Label(
+            self.content_frame,
+            text="💡 복원할 항목을 클릭하고 [선택 복원]을 누르면 [전체 제품]으로 다시 돌아갑니다.",
+            font=("Malgun Gothic", 8),
+            bg=COLOR_BG_SUB,
+            fg=COLOR_MUTED_GRAY,
+        ).pack(anchor="w", pady=(self.s(8), 0))
+
+    def handle_restore_from_trash(self):
+        selected = self.trash_tree.selection()
+        if not selected:
+            messagebox.showwarning("선택 오류", "복원할 제품을 휴지통에서 선택해 주세요.", parent=self.root)
+            return
+
+        product_id = int(selected[0])
+        product_name = self.trash_tree.item(selected[0], "values")[0]
+        if data_manager.restore_product(product_id):
+            messagebox.showinfo("복원 완료", f"'{product_name}' 제품이 전체 제품으로 복원되었습니다.", parent=self.root)
+            self.switch_view("휴지통")
+        else:
+            messagebox.showerror("복원 실패", "제품을 복원하지 못했습니다.", parent=self.root)
+
+    def handle_permanent_delete(self):
+        selected = self.trash_tree.selection()
+        if not selected:
+            messagebox.showwarning("선택 오류", "영구 삭제할 제품을 휴지통에서 선택해 주세요.", parent=self.root)
+            return
+
+        product_id = int(selected[0])
+        product_name = self.trash_tree.item(selected[0], "values")[0]
+        confirm = messagebox.askyesno(
+            "영구 삭제 확인",
+            f"'{product_name}' 제품을 영구 삭제하시겠습니까?\n\n영구 삭제 후에는 복구할 수 없습니다.",
+            parent=self.root,
+        )
+        if not confirm:
+            return
+
+        if data_manager.delete_product(product_id):
+            messagebox.showinfo("영구 삭제 완료", f"'{product_name}' 제품이 완전히 삭제되었습니다.", parent=self.root)
+            self.switch_view("휴지통")
+        else:
+            messagebox.showerror("삭제 실패", "영구 삭제 중 오류가 발생했습니다.", parent=self.root)
+
+    def handle_empty_trash(self):
+        trashed = data_manager.get_trashed_products()
+        if not trashed:
+            messagebox.showinfo("알림", "휴지통이 이미 비어 있습니다.", parent=self.root)
+            return
+
+        confirm = messagebox.askyesno(
+            "휴지통 비우기 확인",
+            f"휴지통에 있는 {len(trashed)}개 제품을 모두 영구 삭제하시겠습니까?\n\n삭제 후에는 복구할 수 없습니다.",
+            parent=self.root,
+        )
+        if not confirm:
+            return
+
+        removed = data_manager.empty_trash()
+        messagebox.showinfo("비우기 완료", f"휴지통의 {removed}개 제품을 영구 삭제했습니다.", parent=self.root)
+        self.switch_view("휴지통")
 
 
 
