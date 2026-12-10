@@ -52,18 +52,33 @@ def get_next_id(products: List[Dict]) -> int:
     return max(p["id"] for p in products) + 1
 
 
-def add_product(name: str, category: str, open_date: str, period_months: int) -> Dict:
+def add_product(
+    name: str,
+    category: str,
+    open_date: str,
+    period_months: int = 0,
+    end_date: str = "",
+    period_display: str = "",
+) -> Dict:
     """새로운 제품을 등록하고 CSV 파일에 저장합니다."""
     init_storage()
     products = get_all_products()
     new_id = get_next_id(products)
+
+    months_val = int(period_months) if period_months else 0
+    clean_end = end_date.strip() if end_date else ""
+    clean_display = period_display.strip() if period_display else (f"{months_val}개월" if months_val > 0 else "종료일 지정")
 
     new_product = {
         "id": new_id,
         "name": name.strip(),
         "category": category.strip(),
         "open_date": open_date.strip(),
-        "period_months": int(period_months)
+        "period_months": months_val,
+        "usage_status": data_manager.IN_USE,
+        "completed_date": "",
+        "end_date": clean_end,
+        "period_display": clean_display,
     }
 
     products.append(new_product)
@@ -71,10 +86,22 @@ def add_product(name: str, category: str, open_date: str, period_months: int) ->
     return new_product
 
 
-def update_product(product_id: int, name: str, category: str, open_date: str, period_months: int) -> bool:
+def update_product(
+    product_id: int,
+    name: str,
+    category: str,
+    open_date: str,
+    period_months: int = 0,
+    end_date: str = "",
+    period_display: str = "",
+) -> bool:
     """기존 제품 정보를 수정하고 CSV 파일에 저장합니다."""
     products = get_all_products()
     updated = False
+
+    months_val = int(period_months) if period_months else 0
+    clean_end = end_date.strip() if end_date else ""
+    clean_display = period_display.strip() if period_display else (f"{months_val}개월" if months_val > 0 else "종료일 지정")
 
     for product in products:
         if product["id"] == product_id:
@@ -83,7 +110,9 @@ def update_product(product_id: int, name: str, category: str, open_date: str, pe
             product["name"] = name.strip()
             product["category"] = category.strip()
             product["open_date"] = open_date.strip()
-            product["period_months"] = int(period_months)
+            product["period_months"] = months_val
+            product["end_date"] = clean_end
+            product["period_display"] = clean_display
             updated = True
             break
 

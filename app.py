@@ -10,16 +10,19 @@ LifeCheck - 생활용품 사용 기간 관리 프로그램 (app.py)
 - 사용 기간 계산, 검색 및 맞춤 알림, 사용 완료 이력 및 재등록
 """
 
+import calendar
 import csv
+import ctypes
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import product_manager
 import data_manager
 
 # ================= 색상 및 스타일 상수 =================
 COLOR_BG_WHITE = "#FFFFFF"
 COLOR_BG_SUB = "#F8FAFC"
+COLOR_BG_ALT = "#F1F5F9"
 COLOR_BORDER = "#E2E8F0"
 
 COLOR_POINT_SKY = "#0284C7"       # 주요 포인트 하늘색
@@ -31,174 +34,609 @@ COLOR_MUTED_GRAY = "#64748B"      # 보조 텍스트 회색
 COLOR_DANGER_RED = "#EF4444"      # 삭제/위험 색상
 COLOR_WARNING_AMBER = "#F59E0B"   # 주의 색상
 
+DEFAULT_CATEGORIES = ["화장품", "세정용품", "위생용품", "의약외품", "생활기타"]
+CUSTOM_CATEGORY_OPTION = "직접 추가"
+
+
+def enable_dpi_awareness() -> None:
+    """Windows 고해상도(HiDPI) 디스플레이에서 UI가 흐릿하게 번지는 현상을 방지합니다."""
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def get_dpi_scale(widget: tk.Misc) -> float:
+    """현재 모니터의 DPI 배율(1.0 = 96 DPI)을 반환합니다."""
+    try:
+        return max(1.0, widget.winfo_fpixels("1i") / 96.0)
+    except Exception:
+        return 1.0
+
+
+def center_toplevel(win: tk.Toplevel, parent: tk.Misc) -> None:
+    """팝업 창을 부모 창 중앙에 배치합니다."""
+    win.update_idletasks()
+    parent_x = parent.winfo_rootx()
+    parent_y = parent.winfo_rooty()
+    parent_w = parent.winfo_width()
+    parent_h = parent.winfo_height()
+    w = win.winfo_reqwidth()
+    h = win.winfo_reqheight()
+    x = max(0, parent_x + (parent_w - w) // 2)
+    y = max(0, parent_y + (parent_h - h) // 2)
+    win.geometry(f"{w}x{h}+{x}+{y}")
+
+
+class CalendarDialog(tk.Toplevel):
+    """외부 패키지 없이 동작하는 모던 달력 날짜 선택 팝업"""
+    def __init__(self, parent: tk.Misc, initial_date: str = "", title: str = "날짜 선택"):
+        super().__init__(parent)
+        self.title(title)
+        self.resizable(False, False)
+        self.configure(bg=COLOR_BG_WHITE)
+        self.result = None
+        self.scale = get_dpi_scale(self)
+
+        today = date.today()
+        self.selected_date = today
+        if initial_date:
+            try:
+                self.selected_date = datetime.strptime(initial_date.strip(), "%Y-%m-%d").date()
+            except ValueError:
+                pass
+
+        self.view_year = self.selected_date.year
+        self.view_month = self.selected_date.month
+
+        self.transient(parent)
+        self.grab_set()
+        self._build_ui()
+        self._render_days()
+        center_toplevel(self, parent)
+
+    def s(self, px: int) -> int:
+        return max(1, int(round(px * self.scale)))
+
+    def _build_ui(self):
+        pad = self.s(14)
+        header = tk.Frame(self, bg=COLOR_LIGHT_SKY, padx=pad, pady=self.s(10))
+        header.pack(fill=tk.X)
+
+        tk.Button(
+            header,
+            text="◀",
+            font=("Malgun Gothic", 9, "bold"),
+            bg=COLOR_BG_WHITE,
+            fg=COLOR_POINT_SKY,
+            relief="flat",
+            padx=self.s(8),
+            pady=self.s(2),
+            cursor="hand2",
+            command=self._prev_month
+        ).pack(side=tk.LEFT)
+
+        self.lbl_ym = tk.Label(
+            header,
+            text="",
+            font=("Malgun Gothic", 11, "bold"),
+            bg=COLOR_LIGHT_SKY,
+            fg=COLOR_DEEP_NAVY
+        )
+        self.lbl_ym.pack(side=tk.LEFT, expand=True)
+
+        tk.Button(
+            header,
+            text="▶",
+            font=("Malgun Gothic", 9, "bold"),
+            bg=COLOR_BG_WHITE,
+            fg=COLOR_POINT_SKY,
+            relief="flat",
+            padx=self.s(8),
+            pady=self.s(2),
+            cursor="hand2",
+            command=self._next_month
+        ).pack(side=tk.RIGHT)
+
+        body = tk.Frame(self, bg=COLOR_BG_WHITE, padx=pad, pady=self.s(10))
+        body.pack(fill=tk.BOTH, expand=True)
+
+        weekdays = [
+            ("일", COLOR_DANGER_RED), ("월", COLOR_MUTED_GRAY), ("화", COLOR_MUTED_GRAY),
+            ("수", COLOR_MUTED_GRAY), ("목", COLOR_MUTED_GRAY), ("금", COLOR_MUTED_GRAY), ("토", COLOR_POINT_SKY),
+        ]
+        for col, (name, color) in enumerate(weekdays):
+            tk.Label(
+                body,
+                text=name,
+                font=("Malgun Gothic", 9, "bold"),
+                bg=COLOR_BG_WHITE,
+                fg=color,
+                width=4
+            ).grid(row=0, column=col, pady=(0, self.s(6)))
+
+        self.days_frame = tk.Frame(body, bg=COLOR_BG_WHITE)
+        self.days_frame.grid(row=1, column=0, columnspan=7)
+
+        footer = tk.Frame(self, bg=COLOR_BG_SUB, padx=pad, pady=self.s(10))
+        footer.pack(fill=tk.X)
+
+        tk.Button(
+            footer,
+            text="오늘",
+            font=("Malgun Gothic", 9, "bold"),
+            bg=COLOR_LIGHT_SKY,
+            fg=COLOR_POINT_SKY,
+            relief="flat",
+            padx=self.s(12),
+            pady=self.s(4),
+            cursor="hand2",
+            command=self._pick_today
+        ).pack(side=tk.LEFT)
+
+        tk.Button(
+            footer,
+            text="취소",
+            font=("Malgun Gothic", 9),
+            bg=COLOR_BORDER,
+            fg=COLOR_DEEP_NAVY,
+            relief="flat",
+            padx=self.s(12),
+            pady=self.s(4),
+            cursor="hand2",
+            command=self.destroy
+        ).pack(side=tk.RIGHT)
+
+    def _render_days(self):
+        for w in self.days_frame.winfo_children():
+            w.destroy()
+
+        self.lbl_ym.config(text=f"{self.view_year}년 {self.view_month}월")
+        cal = calendar.Calendar(firstweekday=6)
+        weeks = cal.monthdatescalendar(self.view_year, self.view_month)
+        today = date.today()
+
+        for r, week in enumerate(weeks):
+            for c, d in enumerate(week):
+                in_month = (d.month == self.view_month)
+                is_selected = (d == self.selected_date)
+                is_today = (d == today)
+
+                if is_selected:
+                    bg = COLOR_POINT_SKY
+                    fg = "#FFFFFF"
+                elif is_today:
+                    bg = COLOR_LIGHT_SKY
+                    fg = COLOR_POINT_SKY
+                else:
+                    bg = COLOR_BG_WHITE
+                    if not in_month:
+                        fg = "#CBD5E1"
+                    elif c == 0:
+                        fg = COLOR_DANGER_RED
+                    elif c == 6:
+                        fg = COLOR_POINT_SKY
+                    else:
+                        fg = COLOR_DEEP_NAVY
+
+                btn = tk.Button(
+                    self.days_frame,
+                    text=str(d.day),
+                    font=("Malgun Gothic", 9, "bold" if (is_selected or is_today) else "normal"),
+                    width=4,
+                    bg=bg,
+                    fg=fg,
+                    activebackground=COLOR_HOVER_SKY,
+                    activeforeground=COLOR_DEEP_NAVY,
+                    relief="flat",
+                    pady=self.s(4),
+                    cursor="hand2",
+                    command=lambda picked=d: self._select_date(picked)
+                )
+                btn.grid(row=r, column=c, padx=1, pady=1)
+
+    def _prev_month(self):
+        if self.view_month == 1:
+            self.view_year -= 1
+            self.view_month = 12
+        else:
+            self.view_month -= 1
+        self._render_days()
+
+    def _next_month(self):
+        if self.view_month == 12:
+            self.view_year += 1
+            self.view_month = 1
+        else:
+            self.view_month += 1
+        self._render_days()
+
+    def _pick_today(self):
+        self._select_date(date.today())
+
+    def _select_date(self, picked: date):
+        self.result = picked.strftime("%Y-%m-%d")
+        self.destroy()
+
 
 class ProductDialog(tk.Toplevel):
     """제품 등록 및 수정을 위한 팝업 대화상자"""
-    def __init__(self, parent, title="제품 등록", initial_data=None):
+    def __init__(self, parent, title="제품 등록", initial_data=None, available_categories=None):
         super().__init__(parent)
         self.title(title)
-        self.geometry("450x420")
         self.resizable(False, False)
         self.configure(bg=COLOR_BG_WHITE)
         self.result = None
         self.initial_data = initial_data
+        self.scale = get_dpi_scale(self)
+
+        base_cats = list(available_categories or DEFAULT_CATEGORIES)
+        if CUSTOM_CATEGORY_OPTION not in base_cats:
+            base_cats.append(CUSTOM_CATEGORY_OPTION)
+        self.category_options = base_cats
 
         # 부모 창 중앙에 위치 설정
         self.transient(parent)
         self.grab_set()
 
         self.create_widgets()
-        self.center_window(parent)
+        self._populate_initial_data()
+        self._update_end_date_preview()
+        center_toplevel(self, parent)
 
-    def center_window(self, parent):
-        self.update_idletasks()
-        parent_x = parent.winfo_rootx()
-        parent_y = parent.winfo_rooty()
-        parent_w = parent.winfo_width()
-        parent_h = parent.winfo_height()
-        w = self.winfo_width()
-        h = self.winfo_height()
-        x = parent_x + (parent_w - w) // 2
-        y = parent_y + (parent_h - h) // 2
-        self.geometry(f"+{x}+{y}")
+    def s(self, px: int) -> int:
+        return max(1, int(round(px * self.scale)))
+
+    def _make_entry(self, parent) -> tk.Entry:
+        return tk.Entry(
+            parent,
+            font=("Malgun Gothic", 10),
+            bg=COLOR_BG_WHITE,
+            fg=COLOR_DEEP_NAVY,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=COLOR_BORDER,
+            highlightcolor=COLOR_POINT_SKY,
+        )
 
     def create_widgets(self):
         # 헤더 프레임
-        header = tk.Frame(self, bg=COLOR_LIGHT_SKY, height=60, padx=20, pady=15)
+        header = tk.Frame(self, bg=COLOR_LIGHT_SKY, padx=self.s(20), pady=self.s(14))
         header.pack(fill=tk.X)
-        header.pack_propagate(False)
 
-        title_text = "✨ " + self.title()
         tk.Label(
             header,
-            text=title_text,
+            text="✨ " + self.title(),
             font=("Malgun Gothic", 12, "bold"),
             bg=COLOR_LIGHT_SKY,
             fg=COLOR_POINT_SKY
         ).pack(side=tk.LEFT)
 
         # 본문 입력 폼 프레임
-        form = tk.Frame(self, bg=COLOR_BG_WHITE, padx=25, pady=20)
+        form = tk.Frame(self, bg=COLOR_BG_WHITE, padx=self.s(24), pady=self.s(18), width=self.s(460))
         form.pack(fill=tk.BOTH, expand=True)
 
         # 1. 제품명
-        tk.Label(form, text="제품명 *", font=("Malgun Gothic", 9, "bold"), bg=COLOR_BG_WHITE, fg=COLOR_DEEP_NAVY).pack(anchor="w", pady=(0, 3))
-        self.entry_name = tk.Entry(form, font=("Malgun Gothic", 10), relief="solid", bd=1, highlightthickness=1, highlightbackground=COLOR_BORDER)
-        self.entry_name.pack(fill=tk.X, pady=(0, 12), ipady=3)
+        tk.Label(form, text="제품명 *", font=("Malgun Gothic", 9, "bold"), bg=COLOR_BG_WHITE, fg=COLOR_DEEP_NAVY).pack(anchor="w", pady=(0, self.s(4)))
+        self.entry_name = self._make_entry(form)
+        self.entry_name.pack(fill=tk.X, pady=(0, self.s(12)), ipady=self.s(5))
 
-        # 2. 제품 분류
-        tk.Label(form, text="제품 분류 *", font=("Malgun Gothic", 9, "bold"), bg=COLOR_BG_WHITE, fg=COLOR_DEEP_NAVY).pack(anchor="w", pady=(0, 3))
+        # 2. 제품 분류 (맨 아래 '직접 추가')
+        tk.Label(form, text="제품 분류 *", font=("Malgun Gothic", 9, "bold"), bg=COLOR_BG_WHITE, fg=COLOR_DEEP_NAVY).pack(anchor="w", pady=(0, self.s(4)))
         self.combo_category = ttk.Combobox(
             form,
-            values=["화장품", "세정용품", "위생용품", "의약외품", "생활기타"],
-            font=("Malgun Gothic", 9),
-            state="normal"
+            values=self.category_options,
+            font=("Malgun Gothic", 10),
+            state="readonly"
         )
-        self.combo_category.pack(fill=tk.X, pady=(0, 12), ipady=3)
-        self.combo_category.set("화장품")
+        self.combo_category.pack(fill=tk.X, pady=(0, self.s(6)), ipady=self.s(3))
+        self.combo_category.set(self.category_options[0])
+        self.combo_category.bind("<<ComboboxSelected>>", self._on_category_change)
 
-        # 3. 구매일 또는 개봉일
+        # 직접 추가 입력 영역
+        self.custom_cat_frame = tk.Frame(form, bg=COLOR_BG_WHITE)
+        tk.Label(
+            self.custom_cat_frame,
+            text="추가할 분류명 *",
+            font=("Malgun Gothic", 8, "bold"),
+            bg=COLOR_BG_WHITE,
+            fg=COLOR_POINT_SKY,
+        ).pack(anchor="w", pady=(self.s(2), self.s(3)))
+        self.entry_custom_category = self._make_entry(self.custom_cat_frame)
+        self.entry_custom_category.pack(fill=tk.X, ipady=self.s(5))
+
+        # 3. 구매일 또는 개봉일 (직접 입력 + 오늘 + 달력)
         date_header = tk.Frame(form, bg=COLOR_BG_WHITE)
-        date_header.pack(fill=tk.X, pady=(0, 3))
+        date_header.pack(fill=tk.X, pady=(self.s(8), self.s(4)))
         tk.Label(date_header, text="구매일 또는 개봉일 (YYYY-MM-DD) *", font=("Malgun Gothic", 9, "bold"), bg=COLOR_BG_WHITE, fg=COLOR_DEEP_NAVY).pack(side=tk.LEFT)
-        btn_today = tk.Button(
+
+        tk.Button(
             date_header,
-            text="오늘 날짜",
-            font=("Malgun Gothic", 8),
+            text="📅 달력",
+            font=("Malgun Gothic", 8, "bold"),
             bg=COLOR_LIGHT_SKY,
             fg=COLOR_POINT_SKY,
             relief="flat",
+            padx=self.s(8),
+            pady=self.s(2),
+            cursor="hand2",
+            command=self._pick_open_date_calendar
+        ).pack(side=tk.RIGHT, padx=(self.s(4), 0))
+
+        tk.Button(
+            date_header,
+            text="오늘 날짜",
+            font=("Malgun Gothic", 8),
+            bg=COLOR_BG_ALT,
+            fg=COLOR_DEEP_NAVY,
+            relief="flat",
+            padx=self.s(8),
+            pady=self.s(2),
             cursor="hand2",
             command=self.set_today
-        )
-        btn_today.pack(side=tk.RIGHT)
+        ).pack(side=tk.RIGHT)
 
-        self.entry_date = tk.Entry(form, font=("Malgun Gothic", 10), relief="solid", bd=1, highlightthickness=1, highlightbackground=COLOR_BORDER)
-        self.entry_date.pack(fill=tk.X, pady=(0, 12), ipady=3)
+        self.entry_date = self._make_entry(form)
+        self.entry_date.pack(fill=tk.X, pady=(0, self.s(12)), ipady=self.s(5))
         self.entry_date.insert(0, date.today().strftime("%Y-%m-%d"))
+        self.entry_date.bind("<KeyRelease>", lambda _e: self._update_end_date_preview())
 
-        # 4. 사용 가능 기간 (개월)
-        tk.Label(form, text="사용 가능 기간 (개월 단위) *", font=("Malgun Gothic", 9, "bold"), bg=COLOR_BG_WHITE, fg=COLOR_DEEP_NAVY).pack(anchor="w", pady=(0, 3))
-        period_box = tk.Frame(form, bg=COLOR_BG_WHITE)
-        period_box.pack(fill=tk.X, pady=(0, 20))
-        self.entry_period = tk.Entry(period_box, font=("Malgun Gothic", 10), relief="solid", bd=1, highlightthickness=1, highlightbackground=COLOR_BORDER)
-        self.entry_period.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3)
-        tk.Label(period_box, text=" 개월", font=("Malgun Gothic", 9), bg=COLOR_BG_WHITE, fg=COLOR_MUTED_GRAY).pack(side=tk.LEFT, padx=(5, 0))
+        # 4. 사용 가능 기간 (개월 수 / 일수 직접 입력 / 종료일 직접·달력 선택)
+        tk.Label(form, text="사용 가능 기간 *", font=("Malgun Gothic", 9, "bold"), bg=COLOR_BG_WHITE, fg=COLOR_DEEP_NAVY).pack(anchor="w", pady=(0, self.s(4)))
 
-        # 기존 데이터 채우기 (수정 모드일 때)
-        if self.initial_data:
-            self.entry_name.delete(0, tk.END)
-            self.entry_name.insert(0, self.initial_data["name"])
-            self.combo_category.set(self.initial_data["category"])
-            self.entry_date.delete(0, tk.END)
-            self.entry_date.insert(0, self.initial_data["open_date"])
-            self.entry_period.delete(0, tk.END)
-            self.entry_period.insert(0, str(self.initial_data["period_months"]))
+        self.period_mode = tk.StringVar(value="months")
+        mode_row = tk.Frame(form, bg=COLOR_BG_WHITE)
+        mode_row.pack(fill=tk.X, pady=(0, self.s(8)))
+
+        for text, val in (("개월 수", "months"), ("일수 직접 입력", "days"), ("종료일 (직접/달력)", "end_date")):
+            tk.Radiobutton(
+                mode_row,
+                text=text,
+                variable=self.period_mode,
+                value=val,
+                font=("Malgun Gothic", 9),
+                bg=COLOR_BG_WHITE,
+                fg=COLOR_DEEP_NAVY,
+                activebackground=COLOR_BG_WHITE,
+                selectcolor=COLOR_LIGHT_SKY,
+                cursor="hand2",
+                command=self._on_period_mode_change,
+            ).pack(side=tk.LEFT, padx=(0, self.s(10)))
+
+        self.period_input_container = tk.Frame(form, bg=COLOR_BG_WHITE)
+        self.period_input_container.pack(fill=tk.X, pady=(0, self.s(6)))
+
+        # (A) 개월 수 입력 (기존 테스트 호환을 위해 속성명 entry_period 유지)
+        self.frame_months = tk.Frame(self.period_input_container, bg=COLOR_BG_WHITE)
+        self.entry_period = self._make_entry(self.frame_months)
+        self.entry_period.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=self.s(5))
+        self.entry_period.bind("<KeyRelease>", lambda _e: self._update_end_date_preview())
+        tk.Label(self.frame_months, text=" 개월", font=("Malgun Gothic", 9), bg=COLOR_BG_WHITE, fg=COLOR_MUTED_GRAY).pack(side=tk.LEFT, padx=(self.s(6), 0))
+
+        # (B) 일수 직접 입력
+        self.frame_days = tk.Frame(self.period_input_container, bg=COLOR_BG_WHITE)
+        self.entry_days = self._make_entry(self.frame_days)
+        self.entry_days.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=self.s(5))
+        self.entry_days.bind("<KeyRelease>", lambda _e: self._update_end_date_preview())
+        tk.Label(self.frame_days, text=" 일 (예: 14, 45, 90)", font=("Malgun Gothic", 9), bg=COLOR_BG_WHITE, fg=COLOR_MUTED_GRAY).pack(side=tk.LEFT, padx=(self.s(6), 0))
+
+        # (C) 종료일 직접 입력 / 달력 선택
+        self.frame_end_date = tk.Frame(self.period_input_container, bg=COLOR_BG_WHITE)
+        self.entry_end_date = self._make_entry(self.frame_end_date)
+        self.entry_end_date.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=self.s(5))
+        self.entry_end_date.insert(0, (date.today() + timedelta(days=30)).strftime("%Y-%m-%d"))
+        self.entry_end_date.bind("<KeyRelease>", lambda _e: self._update_end_date_preview())
+        tk.Button(
+            self.frame_end_date,
+            text="📅 달력에서 선택",
+            font=("Malgun Gothic", 9, "bold"),
+            bg=COLOR_LIGHT_SKY,
+            fg=COLOR_POINT_SKY,
+            relief="flat",
+            padx=self.s(10),
+            pady=self.s(4),
+            cursor="hand2",
+            command=self._pick_end_date_calendar,
+        ).pack(side=tk.LEFT, padx=(self.s(8), 0))
+
+        self.frame_months.pack(fill=tk.X)
+
+        self.lbl_end_preview = tk.Label(
+            form,
+            text="",
+            font=("Malgun Gothic", 8, "bold"),
+            bg=COLOR_BG_WHITE,
+            fg=COLOR_POINT_SKY,
+        )
+        self.lbl_end_preview.pack(anchor="w", pady=(self.s(2), self.s(4)))
 
         # 하단 액션 버튼 프레임
-        btn_frame = tk.Frame(self, bg=COLOR_BG_SUB, height=55, padx=20)
+        btn_frame = tk.Frame(self, bg=COLOR_BG_SUB, padx=self.s(20), pady=self.s(12))
         btn_frame.pack(fill=tk.X, side=tk.BOTTOM)
-        btn_frame.pack_propagate(False)
 
-        btn_cancel = tk.Button(
+        tk.Button(
             btn_frame,
             text="취소",
             font=("Malgun Gothic", 9),
-            bg="#E2E8F0",
+            bg=COLOR_BORDER,
             fg=COLOR_DEEP_NAVY,
             relief="flat",
-            padx=15,
-            pady=5,
+            padx=self.s(16),
+            pady=self.s(6),
             cursor="hand2",
             command=self.destroy
-        )
-        btn_cancel.pack(side=tk.RIGHT, pady=12, padx=(5, 0))
+        ).pack(side=tk.RIGHT, padx=(self.s(6), 0))
 
-        btn_save = tk.Button(
+        tk.Button(
             btn_frame,
             text="저장하기",
             font=("Malgun Gothic", 9, "bold"),
             bg=COLOR_POINT_SKY,
             fg="#FFFFFF",
             relief="flat",
-            padx=18,
-            pady=5,
+            padx=self.s(18),
+            pady=self.s(6),
             cursor="hand2",
             command=self.on_save
-        )
-        btn_save.pack(side=tk.RIGHT, pady=12)
+        ).pack(side=tk.RIGHT)
+
+    def _populate_initial_data(self):
+        if not self.initial_data:
+            return
+        self.entry_name.delete(0, tk.END)
+        self.entry_name.insert(0, self.initial_data["name"])
+
+        cat = self.initial_data.get("category", "")
+        if cat in self.category_options and cat != CUSTOM_CATEGORY_OPTION:
+            self.combo_category.set(cat)
+        else:
+            self.combo_category.set(CUSTOM_CATEGORY_OPTION)
+            self._on_category_change()
+            self.entry_custom_category.delete(0, tk.END)
+            self.entry_custom_category.insert(0, cat)
+
+        self.entry_date.delete(0, tk.END)
+        self.entry_date.insert(0, self.initial_data["open_date"])
+
+        months = int(self.initial_data.get("period_months") or 0)
+        p_disp = str(self.initial_data.get("period_display") or "")
+        end_dt = str(self.initial_data.get("end_date") or "")
+
+        if months > 0:
+            self.period_mode.set("months")
+            self._on_period_mode_change()
+            self.entry_period.delete(0, tk.END)
+            self.entry_period.insert(0, str(months))
+        elif p_disp.endswith("일") and p_disp[:-1].isdigit():
+            self.period_mode.set("days")
+            self._on_period_mode_change()
+            self.entry_days.delete(0, tk.END)
+            self.entry_days.insert(0, p_disp[:-1])
+        else:
+            self.period_mode.set("end_date")
+            self._on_period_mode_change()
+            self.entry_end_date.delete(0, tk.END)
+            self.entry_end_date.insert(0, end_dt or self.initial_data["open_date"])
+
+    def _resize_to_fit(self):
+        self.update_idletasks()
+        w = max(self.winfo_reqwidth(), self.s(460))
+        h = self.winfo_reqheight()
+        self.geometry(f"{w}x{h}")
+
+    def _on_category_change(self, _event=None):
+        if self.combo_category.get() == CUSTOM_CATEGORY_OPTION:
+            self.custom_cat_frame.pack(fill=tk.X, pady=(0, self.s(4)), after=self.combo_category)
+            self.entry_custom_category.focus()
+        else:
+            self.custom_cat_frame.pack_forget()
+        self._resize_to_fit()
+
+    def _on_period_mode_change(self):
+        for frame in (self.frame_months, self.frame_days, self.frame_end_date):
+            frame.pack_forget()
+
+        mode = self.period_mode.get()
+        if mode == "months":
+            self.frame_months.pack(fill=tk.X)
+            self.entry_period.focus()
+        elif mode == "days":
+            self.frame_days.pack(fill=tk.X)
+            self.entry_days.focus()
+        else:
+            self.frame_end_date.pack(fill=tk.X)
+            self.entry_end_date.focus()
+        self._update_end_date_preview()
+        self._resize_to_fit()
 
     def set_today(self):
         self.entry_date.delete(0, tk.END)
         self.entry_date.insert(0, date.today().strftime("%Y-%m-%d"))
+        self._update_end_date_preview()
+
+    def _pick_open_date_calendar(self):
+        dlg = CalendarDialog(self, initial_date=self.entry_date.get().strip(), title="개봉일 / 구매일 선택")
+        self.wait_window(dlg)
+        if dlg.result:
+            self.entry_date.delete(0, tk.END)
+            self.entry_date.insert(0, dlg.result)
+            self._update_end_date_preview()
+
+    def _pick_end_date_calendar(self):
+        dlg = CalendarDialog(self, initial_date=self.entry_end_date.get().strip(), title="사용 종료일 선택")
+        self.wait_window(dlg)
+        if dlg.result:
+            self.entry_end_date.delete(0, tk.END)
+            self.entry_end_date.insert(0, dlg.result)
+            self._update_end_date_preview()
+
+    def _update_end_date_preview(self):
+        open_str = self.entry_date.get().strip()
+        try:
+            open_dt = datetime.strptime(open_str, "%Y-%m-%d").date()
+        except ValueError:
+            self.lbl_end_preview.config(text="개봉일을 YYYY-MM-DD 형식으로 입력하거나 달력으로 선택하세요.", fg=COLOR_MUTED_GRAY)
+            return
+
+        mode = self.period_mode.get()
+        if mode == "months":
+            val = self.entry_period.get().strip()
+            if val.isdigit() and int(val) > 0:
+                end_str = data_manager.calculate_end_date(open_str, int(val))
+                self.lbl_end_preview.config(text=f"📅 예상 사용 종료일: {end_str}", fg=COLOR_POINT_SKY)
+            else:
+                self.lbl_end_preview.config(text="개월 수를 1 이상의 숫자로 입력해 주세요.", fg=COLOR_MUTED_GRAY)
+        elif mode == "days":
+            val = self.entry_days.get().strip()
+            if val.isdigit() and int(val) > 0:
+                end_dt = open_dt + timedelta(days=int(val))
+                self.lbl_end_preview.config(text=f"📅 예상 사용 종료일: {end_dt.strftime('%Y-%m-%d')}", fg=COLOR_POINT_SKY)
+            else:
+                self.lbl_end_preview.config(text="사용 일수를 1 이상의 숫자로 입력해 주세요.", fg=COLOR_MUTED_GRAY)
+        else:
+            end_str = self.entry_end_date.get().strip()
+            try:
+                end_dt = datetime.strptime(end_str, "%Y-%m-%d").date()
+                diff = (end_dt - open_dt).days
+                if diff < 0:
+                    self.lbl_end_preview.config(text="⚠️ 종료일이 개봉일보다 빠릅니다.", fg=COLOR_DANGER_RED)
+                else:
+                    self.lbl_end_preview.config(text=f"📅 설정된 사용 기간: 총 {diff}일 ({end_str}까지)", fg=COLOR_POINT_SKY)
+            except ValueError:
+                self.lbl_end_preview.config(text="종료일을 YYYY-MM-DD 형식으로 입력하거나 달력으로 선택하세요.", fg=COLOR_MUTED_GRAY)
 
     def on_save(self):
         name = self.entry_name.get().strip()
-        category = self.combo_category.get().strip()
+        selected_cat = self.combo_category.get().strip()
+        if selected_cat == CUSTOM_CATEGORY_OPTION:
+            category = self.entry_custom_category.get().strip()
+        else:
+            category = selected_cat
         open_date = self.entry_date.get().strip()
-        period_str = self.entry_period.get().strip()
 
         # 1. 필수값 누락 검증
         if not name:
             messagebox.showwarning("입력 오류", "제품명을 입력해 주세요.", parent=self)
             self.entry_name.focus()
             return
-        if not category:
-            messagebox.showwarning("입력 오류", "제품 분류를 선택해 주세요.", parent=self)
-            self.combo_category.focus()
+        if not category or category == CUSTOM_CATEGORY_OPTION:
+            messagebox.showwarning("입력 오류", "제품 분류를 선택하거나 추가할 분류명을 입력해 주세요.", parent=self)
+            if selected_cat == CUSTOM_CATEGORY_OPTION:
+                self.entry_custom_category.focus()
+            else:
+                self.combo_category.focus()
             return
         if not open_date:
             messagebox.showwarning("입력 오류", "구매일 또는 개봉일을 입력해 주세요.", parent=self)
             self.entry_date.focus()
             return
-        if not period_str:
-            messagebox.showwarning("입력 오류", "사용 가능 기간을 입력해 주세요.", parent=self)
-            self.entry_period.focus()
-            return
 
         # 2. 날짜 형식 검증 (YYYY-MM-DD)
         try:
-            datetime.strptime(open_date, "%Y-%m-%d")
+            open_dt = datetime.strptime(open_date, "%Y-%m-%d").date()
         except ValueError:
             messagebox.showwarning(
                 "날짜 형식 오류",
@@ -208,21 +646,68 @@ class ProductDialog(tk.Toplevel):
             self.entry_date.focus()
             return
 
-        # 3. 개월 수 숫자 검증
-        try:
-            period_months = int(period_str)
-            if period_months <= 0:
-                raise ValueError
-        except ValueError:
-            messagebox.showwarning("숫자 입력 오류", "사용 가능 기간은 1 이상의 정수로 입력해 주세요. (예: 6)", parent=self)
-            self.entry_period.focus()
-            return
+        # 3. 사용 가능 기간 검증 (개월 수 / 일수 / 종료일)
+        mode = self.period_mode.get()
+        period_months = 0
+        end_date_str = ""
+        period_display = ""
+
+        if mode == "months":
+            period_str = self.entry_period.get().strip()
+            if not period_str:
+                messagebox.showwarning("입력 오류", "사용 가능 기간을 입력해 주세요.", parent=self)
+                self.entry_period.focus()
+                return
+            try:
+                period_months = int(period_str)
+                if period_months <= 0:
+                    raise ValueError
+            except ValueError:
+                messagebox.showwarning("숫자 입력 오류", "사용 가능 기간은 1 이상의 정수로 입력해 주세요. (예: 6)", parent=self)
+                self.entry_period.focus()
+                return
+            end_date_str = data_manager.calculate_end_date(open_date, period_months)
+            period_display = f"{period_months}개월"
+
+        elif mode == "days":
+            days_str = self.entry_days.get().strip()
+            try:
+                days_val = int(days_str)
+                if days_val <= 0:
+                    raise ValueError
+            except ValueError:
+                messagebox.showwarning("숫자 입력 오류", "사용 일수는 1 이상의 정수로 입력해 주세요. (예: 45)", parent=self)
+                self.entry_days.focus()
+                return
+            end_date_str = (open_dt + timedelta(days=days_val)).strftime("%Y-%m-%d")
+            period_display = f"{days_val}일"
+
+        else:
+            end_date_str = self.entry_end_date.get().strip()
+            try:
+                end_dt = datetime.strptime(end_date_str, "%Y-%m-%d").date()
+            except ValueError:
+                messagebox.showwarning(
+                    "날짜 형식 오류",
+                    "종료일 형식이 올바르지 않습니다.\n'YYYY-MM-DD' 형식으로 입력하거나 달력에서 선택해 주세요.",
+                    parent=self
+                )
+                self.entry_end_date.focus()
+                return
+            diff_days = (end_dt - open_dt).days
+            if diff_days < 0:
+                messagebox.showwarning("기간 오류", "사용 종료일은 구매일/개봉일보다 빠를 수 없습니다.", parent=self)
+                self.entry_end_date.focus()
+                return
+            period_display = f"{diff_days}일 (종료일 지정)"
 
         self.result = {
             "name": name,
             "category": category,
             "open_date": open_date,
-            "period_months": period_months
+            "period_months": period_months,
+            "end_date": end_date_str,
+            "period_display": period_display,
         }
         self.destroy()
 
@@ -231,14 +716,16 @@ class LifeCheckUI:
     """LifeCheck 메인 윈도우 UI 클래스"""
     def __init__(self, root: tk.Tk):
         self.root = root
+        self.scale = get_dpi_scale(self.root)
         self.root.title("LifeCheck - 생활용품 사용 기간 관리 프로그램")
-        self.root.geometry("1100x680")
-        self.root.minsize(980, 600)
+        self.root.geometry(f"{self.s(1180)}x{self.s(720)}")
+        self.root.minsize(self.s(1020), self.s(620))
         self.root.configure(bg=COLOR_BG_SUB)
 
         # 현재 활성화된 메뉴 이름
         self.current_menu = "전체 제품"
         self.menu_buttons = {}
+        self.category_buttons = {}
 
         # 데이터 저장소 초기화
         product_manager.init_storage()
@@ -253,6 +740,10 @@ class LifeCheckUI:
         self.switch_view("전체 제품")
         self.root.after_idle(self.show_startup_alert)
 
+    def s(self, px: int) -> int:
+        """DPI 배율에 맞게 픽셀 치수를 보정합니다."""
+        return max(1, int(round(px * self.scale)))
+
     def setup_styles(self):
         style = ttk.Style()
         style.theme_use("clam")
@@ -264,7 +755,8 @@ class LifeCheckUI:
             background=COLOR_LIGHT_SKY,
             foreground=COLOR_DEEP_NAVY,
             relief="flat",
-            padding=6
+            borderwidth=0,
+            padding=self.s(7)
         )
         style.map("Treeview.Heading", background=[("active", COLOR_HOVER_SKY)])
 
@@ -274,9 +766,9 @@ class LifeCheckUI:
             background=COLOR_BG_WHITE,
             fieldbackground=COLOR_BG_WHITE,
             foreground=COLOR_DEEP_NAVY,
-            rowheight=30,
+            rowheight=self.s(34),
             bordercolor=COLOR_BORDER,
-            borderwidth=1
+            borderwidth=0
         )
         style.map(
             "Treeview",
@@ -284,14 +776,21 @@ class LifeCheckUI:
             foreground=[("selected", COLOR_POINT_SKY)]
         )
 
+        style.configure(
+            "TCombobox",
+            padding=self.s(3),
+            bordercolor=COLOR_BORDER,
+            arrowsize=self.s(13)
+        )
+
     def create_layout(self):
         # 1. 왼쪽 사이드바
-        self.sidebar = tk.Frame(self.root, bg=COLOR_BG_WHITE, width=220, highlightthickness=1, highlightbackground=COLOR_BORDER)
+        self.sidebar = tk.Frame(self.root, bg=COLOR_BG_WHITE, width=self.s(220), highlightthickness=1, highlightbackground=COLOR_BORDER)
         self.sidebar.pack(side=tk.LEFT, fill=tk.Y)
         self.sidebar.pack_propagate(False)
 
         # 사이드바 로고 영역
-        logo_frame = tk.Frame(self.sidebar, bg=COLOR_BG_WHITE, height=75, padx=20, pady=15)
+        logo_frame = tk.Frame(self.sidebar, bg=COLOR_BG_WHITE, height=self.s(78), padx=self.s(20), pady=self.s(15))
         logo_frame.pack(fill=tk.X)
         logo_frame.pack_propagate(False)
 
@@ -312,7 +811,7 @@ class LifeCheckUI:
         ).pack(anchor="w")
 
         # 구분선
-        tk.Frame(self.sidebar, bg=COLOR_BORDER, height=1).pack(fill=tk.X, padx=10, pady=(0, 10))
+        tk.Frame(self.sidebar, bg=COLOR_BORDER, height=1).pack(fill=tk.X, padx=self.s(10), pady=(0, self.s(10)))
 
         # 사이드바 메뉴 목록
         menu_items = [
@@ -325,7 +824,7 @@ class LifeCheckUI:
         ]
 
         menu_container = tk.Frame(self.sidebar, bg=COLOR_BG_WHITE)
-        menu_container.pack(fill=tk.X, padx=10)
+        menu_container.pack(fill=tk.X, padx=self.s(10))
 
         for label_text, key in menu_items:
             btn = tk.Button(
@@ -335,18 +834,20 @@ class LifeCheckUI:
                 anchor="w",
                 bg=COLOR_BG_WHITE,
                 fg=COLOR_DEEP_NAVY,
+                activebackground=COLOR_LIGHT_SKY,
+                activeforeground=COLOR_POINT_SKY,
                 relief="flat",
-                padx=10,
-                pady=10,
+                padx=self.s(10),
+                pady=self.s(10),
                 cursor="hand2",
                 command=lambda k=key: self.switch_view(k)
             )
-            btn.pack(fill=tk.X, pady=2)
+            btn.pack(fill=tk.X, pady=self.s(2))
             self.menu_buttons[key] = btn
 
         # 사이드바 하단 정보 카드
-        bottom_card = tk.Frame(self.sidebar, bg=COLOR_LIGHT_SKY, padx=12, pady=12)
-        bottom_card.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=15)
+        bottom_card = tk.Frame(self.sidebar, bg=COLOR_LIGHT_SKY, padx=self.s(12), pady=self.s(12))
+        bottom_card.pack(side=tk.BOTTOM, fill=tk.X, padx=self.s(10), pady=self.s(15))
         tk.Label(
             bottom_card,
             text="심화프로그래밍 팀플",
@@ -356,12 +857,12 @@ class LifeCheckUI:
         ).pack(anchor="w")
         tk.Label(
             bottom_card,
-            text="담당: UI 및 기능 1 구현\n(생활용품 등록 및 관리)",
+            text="LifeCheck 생활용품 관리\n등록 · 분류 · 기간 추적",
             font=("Malgun Gothic", 8),
             bg=COLOR_LIGHT_SKY,
             fg=COLOR_DEEP_NAVY,
             justify="left"
-        ).pack(anchor="w", pady=(3, 0))
+        ).pack(anchor="w", pady=(self.s(3), 0))
 
         # 2. 오른쪽 메인 콘텐츠 영역
         self.main_container = tk.Frame(self.root, bg=COLOR_BG_SUB)
@@ -371,16 +872,16 @@ class LifeCheckUI:
         self.create_top_header()
 
         # 동적 콘텐츠 뷰 영역 (메뉴별 전환)
-        self.content_frame = tk.Frame(self.main_container, bg=COLOR_BG_SUB, padx=25, pady=15)
+        self.content_frame = tk.Frame(self.main_container, bg=COLOR_BG_SUB, padx=self.s(24), pady=self.s(16))
         self.content_frame.pack(fill=tk.BOTH, expand=True)
 
     def create_top_header(self):
-        top_bar = tk.Frame(self.main_container, bg=COLOR_BG_WHITE, height=75, padx=25, highlightthickness=1, highlightbackground=COLOR_BORDER)
+        top_bar = tk.Frame(self.main_container, bg=COLOR_BG_WHITE, height=self.s(78), padx=self.s(24), highlightthickness=1, highlightbackground=COLOR_BORDER)
         top_bar.pack(fill=tk.X)
         top_bar.pack_propagate(False)
 
         left_info = tk.Frame(top_bar, bg=COLOR_BG_WHITE)
-        left_info.pack(side=tk.LEFT, fill=tk.Y, pady=12)
+        left_info.pack(side=tk.LEFT, fill=tk.Y, pady=self.s(12))
 
         self.lbl_view_title = tk.Label(
             left_info,
@@ -402,7 +903,7 @@ class LifeCheckUI:
 
         # 우측 오늘 날짜
         right_info = tk.Frame(top_bar, bg=COLOR_BG_WHITE)
-        right_info.pack(side=tk.RIGHT, fill=tk.Y, pady=18)
+        right_info.pack(side=tk.RIGHT, fill=tk.Y, pady=self.s(18))
         today_str = date.today().strftime("%Y년 %m월 %d일")
         tk.Label(
             right_info,
@@ -410,8 +911,8 @@ class LifeCheckUI:
             font=("Malgun Gothic", 9, "bold"),
             bg=COLOR_LIGHT_SKY,
             fg=COLOR_POINT_SKY,
-            padx=10,
-            pady=4
+            padx=self.s(10),
+            pady=self.s(4)
         ).pack()
 
     def update_sidebar_selection(self, selected_key):
@@ -470,24 +971,40 @@ class LifeCheckUI:
 
     # ================= 1. 전체 제품 화면 (기능 1 중심) =================
 
+    def _get_available_categories(self):
+        """기본 분류 + CSV에 저장된 사용자 추가 분류 목록을 반환합니다."""
+        cats = list(DEFAULT_CATEGORIES)
+        for p in product_manager.get_all_products():
+            c = str(p.get("category") or "").strip()
+            if c and c not in cats:
+                cats.append(c)
+        return cats
+
     def render_products_view(self):
-        """기능 1: 생활용품 목록 조회, 등록, 수정, 삭제 화면"""
+        """생활용품 목록 조회, 분류별 보기 창, 등록, 수정, 삭제 화면"""
         # 1. 상단 요약 카드 및 액션 툴바
         top_action_frame = tk.Frame(self.content_frame, bg=COLOR_BG_SUB)
-        top_action_frame.pack(fill=tk.X, pady=(0, 15))
+        top_action_frame.pack(fill=tk.X, pady=(0, self.s(12)))
 
         # 좌측 요약 박스
         summary_card = tk.Frame(
             top_action_frame,
             bg=COLOR_BG_WHITE,
-            padx=18,
-            pady=10,
+            padx=self.s(18),
+            pady=self.s(10),
             highlightthickness=1,
             highlightbackground=COLOR_BORDER
         )
         summary_card.pack(side=tk.LEFT)
 
-        tk.Label(summary_card, text="등록된 생활용품", font=("Malgun Gothic", 8), bg=COLOR_BG_WHITE, fg=COLOR_MUTED_GRAY).pack(anchor="w")
+        self.lbl_summary_title = tk.Label(
+            summary_card,
+            text="등록된 생활용품",
+            font=("Malgun Gothic", 8),
+            bg=COLOR_BG_WHITE,
+            fg=COLOR_MUTED_GRAY
+        )
+        self.lbl_summary_title.pack(anchor="w")
         self.lbl_total_count = tk.Label(
             summary_card,
             font=("Malgun Gothic", 14, "bold"),
@@ -496,97 +1013,102 @@ class LifeCheckUI:
         )
         self.lbl_total_count.pack(anchor="w")
 
-        # 우측 액션 버튼들 (제품 등록 버튼을 가장 눈에 띄게 배치)
+        # 우측 액션 버튼들
         btn_box = tk.Frame(top_action_frame, bg=COLOR_BG_SUB)
-        btn_box.pack(side=tk.RIGHT, pady=5)
+        btn_box.pack(side=tk.RIGHT, pady=self.s(5))
 
-        # ➕ 제품 등록 버튼 (강조: 하늘색/블루)
-        btn_add = tk.Button(
+        tk.Button(
             btn_box,
             text="➕ 새 제품 등록",
             font=("Malgun Gothic", 10, "bold"),
             bg=COLOR_POINT_SKY,
             fg="#FFFFFF",
             relief="flat",
-            padx=16,
-            pady=7,
+            padx=self.s(16),
+            pady=self.s(7),
             cursor="hand2",
             command=self.open_add_dialog
-        )
-        btn_add.pack(side=tk.LEFT, padx=5)
+        ).pack(side=tk.LEFT, padx=self.s(4))
 
-        # ✏️ 수정 버튼
-        btn_edit = tk.Button(
+        tk.Button(
             btn_box,
             text="✏️ 선택 수정",
             font=("Malgun Gothic", 9),
             bg=COLOR_BG_WHITE,
             fg=COLOR_DEEP_NAVY,
-            relief="solid",
-            bd=1,
-            padx=12,
-            pady=6,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=COLOR_BORDER,
+            padx=self.s(12),
+            pady=self.s(6),
             cursor="hand2",
             command=self.open_edit_dialog
-        )
-        btn_edit.pack(side=tk.LEFT, padx=5)
+        ).pack(side=tk.LEFT, padx=self.s(4))
 
-        # 🗑️ 삭제 버튼
-        btn_delete = tk.Button(
+        tk.Button(
             btn_box,
             text="🗑️ 선택 삭제",
             font=("Malgun Gothic", 9),
             bg=COLOR_BG_WHITE,
             fg=COLOR_DANGER_RED,
-            relief="solid",
-            bd=1,
-            padx=12,
-            pady=6,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=COLOR_BORDER,
+            padx=self.s(12),
+            pady=self.s(6),
             cursor="hand2",
             command=self.handle_delete
-        )
-        btn_delete.pack(side=tk.LEFT, padx=5)
+        ).pack(side=tk.LEFT, padx=self.s(4))
 
         tk.Button(
-            btn_box, text="사용 완료", font=("Malgun Gothic", 9),
-            bg=COLOR_BG_WHITE, fg=COLOR_DEEP_NAVY, relief="solid", bd=1,
-            padx=12, pady=6, cursor="hand2", command=self.handle_complete,
-        ).pack(side=tk.LEFT, padx=5)
+            btn_box,
+            text="사용 완료",
+            font=("Malgun Gothic", 9),
+            bg=COLOR_BG_WHITE,
+            fg=COLOR_DEEP_NAVY,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=COLOR_BORDER,
+            padx=self.s(12),
+            pady=self.s(6),
+            cursor="hand2",
+            command=self.handle_complete,
+        ).pack(side=tk.LEFT, padx=self.s(4))
 
-        # 🔄 새로고침 버튼
-        btn_refresh = tk.Button(
+        tk.Button(
             btn_box,
             text="🔄",
             font=("Malgun Gothic", 9),
             bg=COLOR_BG_WHITE,
             fg=COLOR_MUTED_GRAY,
-            relief="solid",
-            bd=1,
-            padx=8,
-            pady=6,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=COLOR_BORDER,
+            padx=self.s(8),
+            pady=self.s(6),
             cursor="hand2",
             command=self.load_product_table
-        )
-        btn_refresh.pack(side=tk.LEFT, padx=5)
+        ).pack(side=tk.LEFT, padx=self.s(4))
 
+        # 검색 / 분류 / 상태 / 정렬 바
         filters = tk.Frame(self.content_frame, bg=COLOR_BG_SUB)
-        filters.pack(fill=tk.X, pady=(0, 12))
+        filters.pack(fill=tk.X, pady=(0, self.s(12)))
 
         self.product_query = tk.StringVar()
-        ttk.Label(filters, text="제품명").pack(side=tk.LEFT, padx=(0, 5))
-        ttk.Entry(filters, textvariable=self.product_query, width=20).pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(filters, text="제품명").pack(side=tk.LEFT, padx=(0, self.s(5)))
+        ttk.Entry(filters, textvariable=self.product_query, width=20).pack(side=tk.LEFT, padx=(0, self.s(12)))
 
-        ttk.Label(filters, text="분류").pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Label(filters, text="분류").pack(side=tk.LEFT, padx=(0, self.s(5)))
         self.category_filter = ttk.Combobox(filters, state="readonly", width=12)
-        self.category_filter.pack(side=tk.LEFT, padx=(0, 12))
+        self.category_filter.pack(side=tk.LEFT, padx=(0, self.s(12)))
 
-        ttk.Label(filters, text="상태").pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Label(filters, text="상태").pack(side=tk.LEFT, padx=(0, self.s(5)))
         self.product_status_filter = ttk.Combobox(
             filters, state="readonly", width=10,
             values=("전체", "사용 가능", "기간 임박", "기간 만료"),
         )
         self.product_status_filter.current(0)
-        self.product_status_filter.pack(side=tk.LEFT, padx=(0, 12))
+        self.product_status_filter.pack(side=tk.LEFT, padx=(0, self.s(12)))
 
         self.sort_by_remaining = False
         self.product_sort_button = ttk.Button(
@@ -594,14 +1116,53 @@ class LifeCheckUI:
         )
         self.product_sort_button.pack(side=tk.LEFT)
 
-        # 2. 제품 목록 표 (Treeview)
+        # 2. 본문 2단 분할: [좌] 제품 분류별 보기 창 | [우] 제품 목록 표
+        body_frame = tk.Frame(self.content_frame, bg=COLOR_BG_SUB)
+        body_frame.pack(fill=tk.BOTH, expand=True)
+
+        category_panel = tk.Frame(
+            body_frame,
+            bg=COLOR_BG_WHITE,
+            width=self.s(190),
+            highlightthickness=1,
+            highlightbackground=COLOR_BORDER,
+            padx=self.s(12),
+            pady=self.s(14),
+        )
+        category_panel.pack(side=tk.LEFT, fill=tk.Y, padx=(0, self.s(12)))
+        category_panel.pack_propagate(False)
+
+        tk.Label(
+            category_panel,
+            text="📂 제품 분류별 보기",
+            font=("Malgun Gothic", 10, "bold"),
+            bg=COLOR_BG_WHITE,
+            fg=COLOR_DEEP_NAVY,
+        ).pack(anchor="w", pady=(0, self.s(3)))
+
+        tk.Label(
+            category_panel,
+            text="분류를 눌러 모아봅니다.",
+            font=("Malgun Gothic", 8),
+            bg=COLOR_BG_WHITE,
+            fg=COLOR_MUTED_GRAY,
+        ).pack(anchor="w", pady=(0, self.s(8)))
+
+        tk.Frame(category_panel, bg=COLOR_BORDER, height=1).pack(fill=tk.X, pady=(0, self.s(8)))
+
+        self.category_list_frame = tk.Frame(category_panel, bg=COLOR_BG_WHITE)
+        self.category_list_frame.pack(fill=tk.BOTH, expand=True)
+
+        right_panel = tk.Frame(body_frame, bg=COLOR_BG_SUB)
+        right_panel.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+
         table_card = tk.Frame(
-            self.content_frame,
+            right_panel,
             bg=COLOR_BG_WHITE,
             highlightthickness=1,
             highlightbackground=COLOR_BORDER,
-            padx=10,
-            pady=10
+            padx=self.s(10),
+            pady=self.s(10)
         )
         table_card.pack(fill=tk.BOTH, expand=True)
 
@@ -617,35 +1178,35 @@ class LifeCheckUI:
         self.tree.heading("remaining_days", text="남은 기간")
         self.tree.heading("status", text="상태")
 
-        self.tree.column("id", width=40, minwidth=40, anchor="center", stretch=False)
-        self.tree.column("name", width=125, minwidth=108, anchor="w")
-        self.tree.column("category", width=80, minwidth=74, anchor="center")
-        self.tree.column("open_date", width=105, minwidth=100, anchor="center")
-        self.tree.column("period_months", width=90, minwidth=87, anchor="center")
-        self.tree.column("end_date", width=100, minwidth=94, anchor="center")
-        self.tree.column("remaining_days", width=120, minwidth=112, anchor="center")
-        self.tree.column("status", width=70, minwidth=70, anchor="center")
+        self.tree.column("id", width=self.s(42), minwidth=self.s(42), anchor="center", stretch=False)
+        self.tree.column("name", width=self.s(130), minwidth=self.s(110), anchor="w")
+        self.tree.column("category", width=self.s(85), minwidth=self.s(76), anchor="center")
+        self.tree.column("open_date", width=self.s(108), minwidth=self.s(100), anchor="center")
+        self.tree.column("period_months", width=self.s(105), minwidth=self.s(92), anchor="center")
+        self.tree.column("end_date", width=self.s(102), minwidth=self.s(96), anchor="center")
+        self.tree.column("remaining_days", width=self.s(122), minwidth=self.s(112), anchor="center")
+        self.tree.column("status", width=self.s(72), minwidth=self.s(70), anchor="center")
+
+        self.tree.tag_configure("odd", background=COLOR_BG_SUB)
+        self.tree.tag_configure("even", background=COLOR_BG_WHITE)
 
         self.layout_scrollable_table(self.tree)
 
-        # 더블 클릭 시 수정 대화상자 오픈 바인딩
-        self.tree.bind("<Double-1>", lambda event: self.open_edit_dialog())
+        self.tree.bind("<Double-1>", lambda _event: self.open_edit_dialog())
 
-        # 데이터 로드
         self.load_product_table()
         self.product_query.trace_add("write", lambda *_: self.load_product_table())
         self.category_filter.bind("<<ComboboxSelected>>", lambda _: self.load_product_table())
         self.product_status_filter.bind("<<ComboboxSelected>>", lambda _: self.load_product_table())
 
-        # 하단 팁 라벨
         tip_lbl = tk.Label(
-            self.content_frame,
-            text="💡 항목을 클릭한 뒤 [선택 수정]을 누르거나, 항목을 더블 클릭하면 제품 정보를 수정할 수 있습니다.",
+            right_panel,
+            text="💡 왼쪽 [제품 분류별 보기]에서 분류를 선택해 모아보고, 항목을 더블 클릭하면 정보를 수정할 수 있습니다.",
             font=("Malgun Gothic", 8),
             bg=COLOR_BG_SUB,
             fg=COLOR_MUTED_GRAY
         )
-        tip_lbl.pack(anchor="w", pady=(8, 0))
+        tip_lbl.pack(anchor="w", pady=(self.s(8), 0))
 
     @staticmethod
     def layout_scrollable_table(tree):
@@ -665,38 +1226,105 @@ class LifeCheckUI:
         self.product_sort_button.config(text="남은 기간순" if self.sort_by_remaining else "등록순")
         self.load_product_table()
 
+    def _select_category_from_panel(self, category_name: str):
+        """왼쪽 분류별 보기 창 클릭 시 필터 콤보박스와 표를 함께 갱신"""
+        if category_name == "전체":
+            self.category_filter.current(0)
+        else:
+            self.category_filter.set(category_name)
+        self.load_product_table()
+
+    def _render_category_panel(self, products, active_category):
+        if not hasattr(self, "category_list_frame") or not self.category_list_frame.winfo_exists():
+            return
+
+        for w in self.category_list_frame.winfo_children():
+            w.destroy()
+        self.category_buttons = {}
+
+        cats = list(DEFAULT_CATEGORIES)
+        for p in products:
+            c = str(p.get("category") or "").strip()
+            if c and c not in cats:
+                cats.append(c)
+
+        counts = {"전체": len(products)}
+        for c in cats:
+            counts[c] = sum(1 for p in products if p.get("category") == c)
+
+        items = [("전체", "전체 보기")] + [(c, c) for c in cats]
+        for key, label in items:
+            is_active = (active_category is None and key == "전체") or (active_category == key)
+            cnt = counts.get(key, 0)
+            btn = tk.Button(
+                self.category_list_frame,
+                text=f"  {label} ({cnt})",
+                font=("Malgun Gothic", 9, "bold" if is_active else "normal"),
+                anchor="w",
+                bg=COLOR_LIGHT_SKY if is_active else COLOR_BG_WHITE,
+                fg=COLOR_POINT_SKY if is_active else COLOR_DEEP_NAVY,
+                activebackground=COLOR_LIGHT_SKY,
+                activeforeground=COLOR_POINT_SKY,
+                relief="flat",
+                padx=self.s(8),
+                pady=self.s(6),
+                cursor="hand2",
+                command=lambda k=key: self._select_category_from_panel(k),
+            )
+            btn.pack(fill=tk.X, pady=self.s(2))
+            self.category_buttons[key] = btn
+
     def load_product_table(self):
-        """CSV에서 데이터를 읽어 표와 요약 카드를 새로고침"""
-        # 기존 표 내용 비우기
+        """CSV에서 데이터를 읽어 분류 패널, 표, 요약 카드를 새로고침"""
         for item in self.tree.get_children():
             self.tree.delete(item)
 
         products = data_manager.get_products_with_status()
-        category = self.category_filter.get() if self.category_filter.current() > 0 else None
-        categories = sorted({p['category'] for p in products if p['category']})
+        selected_cat = self.category_filter.get()
+        category = None if selected_cat in ("", "전체") else selected_cat
+        categories = list(DEFAULT_CATEGORIES)
+        for p in products:
+            c = str(p.get("category") or "").strip()
+            if c and c not in categories:
+                categories.append(c)
         self.category_filter.configure(values=["전체", *categories])
         if category not in categories:
             category = None
         self.category_filter.current(0 if category is None else categories.index(category) + 1)
+
+        self._render_category_panel(products, category)
+
         status = self.product_status_filter.get().replace(" ", "") if self.product_status_filter.current() > 0 else None
         matches = data_manager.search_products(
             products, query=self.product_query.get(), category=category,
             status=status, sort_by_remaining=self.sort_by_remaining,
         )
-        for p in matches:
+        for idx, p in enumerate(matches):
             remaining = "-" if p['status'] == '계산오류' else self._format_remaining_text(p['remaining_days'])
+            period_text = p.get("period_display") or f"{p['period_months']}개월"
+            tag = "even" if idx % 2 == 0 else "odd"
             self.tree.insert(
                 "",
                 tk.END,
-                values=(p["id"], p["name"], p["category"], p["open_date"],
-                        f"{p['period_months']}개월", p["end_date"], remaining, p["status"]),
+                values=(
+                    p["id"], p["name"], p["category"], p["open_date"],
+                    period_text, p["end_date"], remaining, p["status"],
+                ),
+                tags=(tag,),
             )
 
+        if hasattr(self, "lbl_summary_title"):
+            self.lbl_summary_title.config(text="등록된 생활용품" if category is None else f"분류: {category}")
         self.lbl_total_count.config(text=f"{len(matches)} / {len(products)}개")
 
     def open_add_dialog(self, initial_data=None):
         """제품 신규 등록 팝업창 열기"""
-        dialog = ProductDialog(self.root, title="새 생활용품 등록", initial_data=initial_data)
+        dialog = ProductDialog(
+            self.root,
+            title="새 생활용품 등록",
+            initial_data=initial_data,
+            available_categories=self._get_available_categories(),
+        )
         self.root.wait_window(dialog)
 
         if dialog.result:
@@ -726,16 +1354,18 @@ class LifeCheckUI:
             messagebox.showerror("오류", "해당 제품 데이터를 찾을 수 없습니다.")
             return
 
-        dialog = ProductDialog(self.root, title="제품 정보 수정", initial_data=product_data)
+        dialog = ProductDialog(
+            self.root,
+            title="제품 정보 수정",
+            initial_data=product_data,
+            available_categories=self._get_available_categories(),
+        )
         self.root.wait_window(dialog)
 
         if dialog.result:
             success = product_manager.update_product(
                 product_id=product_id,
-                name=dialog.result["name"],
-                category=dialog.result["category"],
-                open_date=dialog.result["open_date"],
-                period_months=dialog.result["period_months"]
+                **dialog.result,
             )
             if success:
                 messagebox.showinfo("수정 완료", f"'{dialog.result['name']}' 제품 정보가 성공적으로 수정되었습니다.")
@@ -1067,7 +1697,7 @@ class LifeCheckUI:
                     p["name"],
                     p["category"],
                     p["open_date"],
-                    f"{p['period_months']}개월",
+                    p.get("period_display") or f"{p['period_months']}개월",
                     p["end_date"],
                     self._format_remaining_text(p["remaining_days"]),
                     p["status"],
@@ -1229,7 +1859,7 @@ class LifeCheckUI:
         for product in completed:
             self.history_tree.insert("", tk.END, iid=str(product["id"]), values=(
                 product["name"], product["category"], product["open_date"],
-                f"{product['period_months']}개월", product["completed_date"],
+                product.get("period_display") or f"{product['period_months']}개월", product["completed_date"],
             ))
 
     def register_again(self):
@@ -1246,8 +1876,9 @@ class LifeCheckUI:
 
 
 def main():
+    enable_dpi_awareness()
     root = tk.Tk()
-    app = LifeCheckUI(root)
+    LifeCheckUI(root)
     root.mainloop()
 
 

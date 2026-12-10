@@ -16,7 +16,17 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 PRODUCTS_FILE = os.path.join(DATA_DIR, "products.csv")
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
 
-FIELDNAMES = ["id", "name", "category", "open_date", "period_months", "usage_status", "completed_date"]
+FIELDNAMES = [
+    "id",
+    "name",
+    "category",
+    "open_date",
+    "period_months",
+    "usage_status",
+    "completed_date",
+    "end_date",
+    "period_display",
+]
 DEFAULT_ALERT_DAYS = 30
 IN_USE = "사용중"
 COMPLETED = "사용완료"
@@ -72,14 +82,26 @@ def load_products(filepath: str = PRODUCTS_FILE) -> List[Dict[str, Any]]:
             if not row:
                 continue
             try:
+                period_months = int(str(row.get('period_months', '') or 0).strip())
+                end_date = str(row.get('end_date') or '').strip()
+                period_display = str(row.get('period_display') or '').strip()
+                if not period_display:
+                    if period_months > 0:
+                        period_display = f"{period_months}개월"
+                    elif end_date:
+                        period_display = "종료일 지정"
+                    else:
+                        period_display = "-"
                 product = {
                     'id': int(str(row['id']).strip()),
                     'name': str(row.get('name', '')).strip(),
                     'category': str(row.get('category', '')).strip(),
                     'open_date': str(row.get('open_date', '')).strip(),
-                    'period_months': int(str(row['period_months']).strip()),
+                    'period_months': period_months,
                     'usage_status': row.get('usage_status') or IN_USE,
                     'completed_date': row.get('completed_date') or '',
+                    'end_date': end_date,
+                    'period_display': period_display,
                 }
                 products.append(product)
             except (ValueError, KeyError, TypeError):
@@ -101,6 +123,8 @@ def save_products(products: List[Dict[str, Any]], filepath: str = PRODUCTS_FILE)
                 'period_months': prod.get('period_months', ''),
                 'usage_status': prod.get('usage_status', IN_USE),
                 'completed_date': prod.get('completed_date', ''),
+                'end_date': prod.get('end_date', ''),
+                'period_display': prod.get('period_display', ''),
             }
             writer.writerow(row)
 
@@ -327,7 +351,14 @@ def enrich_product(
 
     enriched = dict(product)
     try:
-        end_date = calculate_end_date(product["open_date"], product["period_months"])
+        months = int(product.get("period_months") or 0)
+        if months > 0:
+            end_date = calculate_end_date(product["open_date"], months)
+        else:
+            validate_date(product["open_date"].strip(), allow_empty=False)
+            custom_end = str(product.get("end_date") or "").strip()
+            validate_date(custom_end, allow_empty=False)
+            end_date = custom_end
         remaining_days = calculate_remaining_days(end_date, base_date=base_date)
         status = get_product_status(remaining_days, alert_days=alert_days)
     except (ValueError, KeyError, TypeError):
@@ -335,6 +366,9 @@ def enrich_product(
         remaining_days = 0
         status = "계산오류"
 
+    if not enriched.get("period_display"):
+        months_val = enriched.get("period_months") or 0
+        enriched["period_display"] = f"{months_val}개월" if int(months_val) > 0 else "종료일 지정"
     enriched["end_date"] = end_date
     enriched["remaining_days"] = remaining_days
     enriched["status"] = status
